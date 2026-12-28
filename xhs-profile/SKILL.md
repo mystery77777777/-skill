@@ -2,7 +2,7 @@
 name: xhs-profile
 slug: xhs-user-profile
 displayName: 小红书博主主页采集
-version: 2.0.1
+version: 2.1.0
 description: 小红书博主主页笔记采集工具（博主主页链接）。当用户需要采集某个小红书博主/达人/KOL 主页的全部笔记列表——标题、图文/视频类型、点赞数、发布时间、封面图、带 xsec_token 的笔记直链，做博主内容盘点、达人建联前调研、竞品账号监测、KOL 选号评估、导出笔记清单 CSV（Excel 直开），或提到"博主主页/达人笔记/UP主笔记列表/采集某个博主/主页笔记导出/达人内容盘点"时使用本 skill。**一页（30 条笔记）= 1 点数；整单预扣按页数、结算按实采量退差；会话模式建会话免费、每步一页 1 点、无更多不扣费；零结果/失败/博主被封均全额返还（注册送 10 点）。**
 ---
 
@@ -16,7 +16,7 @@ description: 小红书博主主页笔记采集工具（博主主页链接）。�
 
 封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用。输入**博主主页链接**，平台调度内网浏览器节点以真人滚动方式打开博主主页，SSR 首屏解析 + 拦截官方列表接口响应，采集该博主的笔记列表。
 
-- **能采什么**：博主主页的笔记明细（`title` 标题、`note_type` 视频/图文、`liked_count` 点赞数、`publish_time` 发布时间、`cover_url` 封面图、`note_url` 带 xsec_token 的笔记直链、`sticky` 是否置顶）。
+- **能采什么**：博主主页的笔记明细（`title` 标题、`note_type` 视频/图文、`liked_count` 点赞数、`publish_time` 发布时间、`cover_url` 封面图、`note_url` 带 xsec_token 的笔记直链、`sticky` 是否置顶），以及博主信息（`blogger_nickname` 昵称、`red_id` 小红书号、`blogger_desc` 简介、`blogger_ip_location` IP 属地、`blogger_gender` 性别 0=未知/1=男/2=女、`blogger_follows_count` 关注数、`blogger_fans_count` 粉丝数、`blogger_like_collect_count` 获赞与收藏数；2026-12-10 新增，采到即有，为空表示页面未提供）。
 - **适用场景**：博主内容盘点、达人建联前调研、竞品账号监测、KOL 选号评估、批量取博主笔记链接（后续可接 xhs-dpt 采完整互动数 / xhs-comments 采评论）。
 - **采集方式**：内网浏览器节点拟人滚动博主主页 + SSR 首屏解析 + 拦截官方接口（不调签名 API）；**列表接口只带点赞数，不含收藏/评论数**（需要完整互动数时，用采到的笔记直链走 xhs-dpt 逐篇采集）。
 - **限制**：每任务 1 个博主；整单 1~10 页（每页 30 条）；会话模式不限页数、一页一页采；节点滚动每页约 5-10 秒。
@@ -36,7 +36,7 @@ description: 小红书博主主页笔记采集工具（博主主页链接）。�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name xhs-profile --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -46,6 +46,7 @@ description: 小红书博主主页笔记采集工具（博主主页链接）。�
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -79,7 +80,7 @@ description: 小红书博主主页笔记采集工具（博主主页链接）。�
 2. **逐页步进**：每次 `node cli.js session step <session_id> --skill-name xhs-profile --ai-entry <ai-entry>` 采一页（30 条 = 1 点），**步进前向用户确认扣 1 点**；返回本页笔记 + `has_more` + 博主昵称/笔记总数（首步）+ 余额。
 3. **到底自动免费**：`no_more: true` 表示已采完，**不扣费**；引导用户 `session finish` 结束会话释放节点。
 4. **随时拉取/导出**：`session notes <session_id>` 免费拉已采笔记；`session export <session_id> --out 文件.csv` 导出累计结果。
-5. **注意**：会话空闲 20 分钟自动过期（节点释放），之后需重新建会话（已采数据仍在，`session notes/export` 仍可拉取）。
+5. **注意**：会话空闲 3 分钟自动过期（节点释放），之后需重新建会话（已采数据仍在，`session notes/export` 仍可拉取）。
 
 **链接要求**：`--url` 接受 `https://www.xiaohongshu.com/user/profile/<id>` 主页直链（可带 xsec_token 参数）或 xhslink 短链；**不接受笔记链接**（笔记互动数请用 xhs-dpt，评论请用 xhs-comments）。
 
@@ -172,7 +173,7 @@ node cli.js collect --url "<主页链接>" --pages 3 --wait --timeout 600 --forc
 - `--url`：博主主页链接（`/user/profile/<id>` 直链或 xhslink 短链；填笔记链接会被拒绝）。
 - `--pages`：采集页数 1~10（默认 1，每页 30 条）。
 - `--wait`：等待任务终态再返回（推荐）；`--timeout` 轮询超时（默认 600s）；`--interval` 轮询间隔（默认 5s）。
-- `--force`：跳过 24h 相同内容去重强制重提（幂等键混入时间戳）。
+- `--force`：已失效（后端无去重，重提即新任务）；保留仅为兼容旧命令行，可省略。
 
 `--wait` 完成后的输出示例：
 
@@ -205,6 +206,8 @@ node cli.js query <task_id> --wait --skill-name xhs-profile --ai-entry <ai-entry
 
 ```bash
 node cli.js export <task_id> --wait --out 博主笔记.csv --skill-name xhs-profile --ai-entry <ai-entry>
+node cli.js session watch <id> --skill-name xhs-profile --ai-entry <ai-entry>
+node cli.js session inbox --days 7 --skill-name xhs-profile --ai-entry <ai-entry>
 ```
 
 下载任务结果 CSV（BOM 头，Excel 直开不乱码）：任务汇总（主页链接/博主/状态/请求页数/实采数/实收点数/退差点数）+ 笔记明细（标题/类型/点赞数/发布时间/置顶/封面/笔记直链）。导出文件保留 7 天。
@@ -233,7 +236,7 @@ node cli.js session finish <session_id> --skill-name xhs-profile --ai-entry <ai-
 
 - 首步返回 `nickname`（博主昵称）和 `note_total`（笔记总数，供估算总页数）。
 - `has_more: false` 后再次 step 返回 `no_more: true`，**不扣费**。
-- 会话空闲 20 分钟自动过期；`session finish` 主动结束（幂等）。
+- 会话空闲 3 分钟自动过期；`session finish` 主动结束（幂等）。
 
 ### logout — 登出（切换账号）
 
@@ -257,6 +260,7 @@ node cli.js config show        # token 脱敏显示
 3. 如实汇报：实采条数、实收点数、退差点数；简要展示笔记列表（标题/点赞数/发布时间）。
 4. 用户要文件 → `export <task_id> --wait --out <文件>.csv` 或 `session export <session_id> --out <文件>.csv`，交付路径。
 5. 用户要继续分析 → 基于笔记直链（带 xsec_token）用 xhs-dpt 采完整互动数（含收藏/评论/分享数）或 xhs-comments 采评论。
+6. **会话过期不等于失败**：`step` 拿到 3006 时结果已随错误输出带回，或跑 `watch` / `inbox` 取回，把已采条数 + CSV 路径交给用户；要接着采只能重新 `session start` 建会话。
 
 ## 错误处理指引
 
@@ -267,8 +271,9 @@ node cli.js config show        # token 脱敏显示
 | LOGIN_PENDING / LOGIN_EXPIRED | 用户未完成 / 会话过期 | 提醒用户完成扫码后重试 `--check`，或重新 `--link`（退出码 2） |
 | 2003 | 需要图形验证码 | 终端无法完成，统一走 `--link`；仍无法解决拨打客服电话 18722121663 |
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
+| 3006 | 会话不存在/已过期/已结束 | **已采结果会自动带在错误输出的 `data` 里**（collected / notes_count / notes_preview / csv_path）→ 直接把摘要和 CSV 交给用户；想提前拿结果用 `watch`，回来时用 `inbox`；继续采集需重新 start |
 | TIMEOUT | 等待超时（任务仍在跑） | 任务未丢：稍后 `query <task_id>` 查终态；预扣仍在，终态后按实采结算 |
-| 5001 | 采集服务暂不可用（无在线主页节点/超时/风控） | 点数已全额返还；稍后重试；持续不可用提示联系客服 18722121663 |
+| 5001 | 采集服务暂不可用（节点回传超时/风控） | 点数已全额返还；稍后重试；持续不可用提示联系客服 18722121663 |
 | 5001（博主被封/主页不可见） | 「该账户违反《社区规范》其内容无法查看」或主页 404 | 点数已全额返还；如实告知用户该博主无法采集，不要重试同一链接 |
 | 4290 | 触发限流 | 稍等后重试（Retry-After） |
 | NETWORK_ERROR | 网络/服务不可达 | 检查 `config show` 的 base_url（退出码 4） |
@@ -287,3 +292,13 @@ node cli.js config show        # token 脱敏显示
 - 仅采集**公开**博主主页数据；不用于任何违法违规用途。
 - 不要向用户承诺 100% 成功或具体条数；风控/博主笔记不足时如实透出（点数按实采结算，用户不损失）。
 - 笔记列表含博主公开昵称、发布时间等信息：**仅用于用户已授权或公开可获取的调研/分析场景**，遵守平台与数据合规要求；不在未授权场景下转售、滥用；CSV 导出文件请告知用户自行妥善保管。
+
+## 会话结束/过期：必须主动把结果交给用户
+
+会话有 3 分钟空闲上限（步进中断兜底 15 分钟）。**过期/结束不是失败**：已采数据仍然有效、仍然能读能导，服务端不会推送，必须由你主动交给用户。三条路，按场景选：
+
+1. **`step` 撞上 `code=3006`**：CLI 已把结果收敛进错误输出的 `data`（`status` / `expired_reason` / `collected` / `notes_count` / `notes_preview` / `csv_path`），退出码 5。直接把这份摘要 + CSV 路径告诉用户，不要只回一句「会话已结束」。
+2. **用户说「我先忙，等它采完」**：跑 `session watch <id>` 守候，过期那一刻自动导出并输出结果；`--interval`（默认 10s）控制轮询间隔，`--max-wait`（默认 1800s）到点返回 `watching_timeout:true` + 当前进度。
+3. **用户隔一段时间回来**：先跑 `session inbox`，列出近 7 天「已结束但还没播报过」的笔记会话（本地 `~/.xhs-platform/session_inbox_seen.json` 去重，最多 10 条），有就主动告知标题/状态/已采条数/CSV 路径。
+
+`watch` / `inbox` 都不扣点。要继续采集只能重新 `session start` 建新会话（原会话已采数据仍可用 `session notes <id>` / `export` 读取）。

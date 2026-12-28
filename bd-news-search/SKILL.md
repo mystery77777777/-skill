@@ -33,7 +33,7 @@ description: 百度新闻页文章列表采集工具。当用户需要采集百�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name bd-news-search --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -43,6 +43,7 @@ description: 百度新闻页文章列表采集工具。当用户需要采集百�
 注册或使用过程中遇到任何问题，请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -58,7 +59,7 @@ description: 百度新闻页文章列表采集工具。当用户需要采集百�
 | `--channel` | `home`=首页 / `guonei`=国内 / `guoji`=国际 / `mil`=军事 / `finance`=财经 / `ent`=娱乐 / `sports`=体育 / `internet`=互联网 / `tech`=科技 / `game`=游戏 / `lady`=女人 / `auto`=汽车 / `house`=房产 | `home` |
 | `--pages` | 1~10（**首页没有翻页，传 >1 会被按 1 处理并在 stderr 提示**） | 1 |
 | `--wait` | 等待任务跑完再返回（默认超时 600s） | 关 |
-| `--force` | 跳过 24h 内容去重强制重提 | 关 |
+| `--force` | 已失效（后端无去重，重提即新任务） | 关 |
 
 - 频道值传白名单外的**直接报错（不扣费）**，因为频道决定目标 URL，猜不出来。
 - **频道页现状（重要）**：2026-11-02 实测 `/guonei`、`/guoji`、`/tech`、`/finance` 等频道页在百度侧返回 **HTTP 500**（`news.baidu.com 当前无法处理此请求`），不是本平台问题。此时任务按服务侧失败**全额返还**，可以建议用户稍后重试或改用首页。首页正常可用。
@@ -100,7 +101,7 @@ node cli.js config show
 node cli.js submit --skill-name bd-news-search --ai-entry <ai-entry>                                  # 首页 1 页
 node cli.js submit --channel guonei --pages 3 --wait --skill-name bd-news-search --ai-entry <ai-entry>
 node cli.js submit --channel home --wait --skill-name bd-news-search --ai-entry <ai-entry>            # 首页（忽略 --pages）
-node cli.js submit --channel tech --force --skill-name bd-news-search --ai-entry <ai-entry>           # 跳过 24h 去重强制重提
+node cli.js submit --channel tech --force --skill-name bd-news-search --ai-entry <ai-entry>           # --force 已失效，直接重提即可
 ```
 
 输出示例（不带 `--wait`）：
@@ -168,7 +169,7 @@ node cli.js export <task_id> --wait --out 百度新闻.csv --skill-name bd-news-
 
 - 预扣 = 请求页数（首页强制 1 页）；结算按**实采页数**退差。
 - **零结果或失败全额返还**（页面异常、频道 500、无在线节点、超时）。
-- 同一用户同一频道 + 页数 24h 内默认去重；`--force` 强制重提会正常扣费（内容仍可能重复，需自行去重）。
+- 每次提交都是新任务并扣点（内容仍可能重复，需自行去重）。
 
 ## 红线
 

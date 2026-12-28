@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * cli.js — 快手搜索视频采集 CLI (能力: ks_search, 自包含)。
+ * cli.js — 慢手搜索视频采集 CLI (能力: ks_search, 自包含)。
  *
- * 输入关键词 + 条数 → 平台调度内网浏览器节点拟人滚动快手搜索页
+ * 输入关键词 + 条数 → 平台调度内网浏览器节点拟人滚动慢手搜索页
  * (type=video), 拦截官方搜索接口 (/rest/v/search/feed) 响应
  * 采集视频列表 (文案/互动数/作者/封面/链接)。
  *
@@ -29,14 +29,14 @@ const {
 const { handleFatal } = require('./src/pay');
 
 const CAPABILITY = 'ks_search';
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const MAX_COUNT = 500;        // 单任务采集条数上限 (服务端 ks_search.max_count)
 const DEFAULT_COUNT = 50;
 const BILL_UNIT = 20;         // 计费粒度: 一次接口返回的视频数
 const DEFAULT_PRICE = 1;      // capability_prices 兜底价 (读不到时)
 const DOWNLOAD_TIMEOUT_MS = 60000;
 
-// 快手 Web 搜索无排序/发布时间筛选 UI (2026-10-16 实测), 故无 --sort/--publish-time 参数
+// 慢手 Web 搜索无排序/发布时间筛选 UI (2026-10-16 实测), 故无 --sort/--publish-time 参数
 
 // ---------------------------------------------------------------- 参数解析
 
@@ -80,7 +80,7 @@ function parseArgs(argv) {
   return { cmd, args: positional, opts };
 }
 
-const USAGE = `快手搜索视频采集 CLI (关键词搜索, 采集视频列表)
+const USAGE = `慢手搜索视频采集 CLI (关键词搜索, 采集视频列表)
 
 用法: node cli.js <命令> [参数]
 
@@ -91,8 +91,8 @@ const USAGE = `快手搜索视频采集 CLI (关键词搜索, 采集视频列表
   login --check --access-token <串> 用户完成授权后确认并保存 token
   submit --keyword <关键词> [--count N] [--wait] [--timeout 秒] [--force]
                                     提交搜索采集任务（每任务 1 个关键词, 1~500 条；
-                                    快手 Web 搜索无排序/时间筛选, 按平台默认结果序采集;
-                                    --force 跳过 24h 内容去重强制重提；
+                                    慢手 Web 搜索无排序/时间筛选, 按平台默认结果序采集;
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --wait 等待结果, 默认超时 600s（节点滚动约 3-5 分钟））
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>] [--timeout 秒]
@@ -215,13 +215,13 @@ async function cmdSubmit(opts) {
   const estimatedPoints = billUnits * price;
 
   const items = [{ id: 1, payload: { keyword, count } }];
-  // 幂等键按参数派生: 同参数重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按参数派生 (仅审计留痕: 后端不做去重, 同键重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = `${keyword}|${count}` + (opts.force ? `|#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
 
   process.stderr.write(
-    `提交快手搜索采集任务: 关键词="${keyword}" 数量=${count}\n` +
+    `提交慢手搜索采集任务: 关键词="${keyword}" 数量=${count}\n` +
     `计费: 预扣 ${billUnits}×${price}=${estimatedPoints} 点 (每 20 条=${price} 点), ` +
     `按实采量结算退差, 零结果/失败全额返还 (幂等键 ${idempotencyKey}${opts.force ? ', force' : ''})...\n`);
 
@@ -237,7 +237,7 @@ async function cmdSubmit(opts) {
   process.stderr.write(`任务已创建 task_id=${data.task_id}，等待节点采集（约 3-5 分钟）...\n`);
   const task = await pollTask(client, data.task_id, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   process.stderr.write(
     `任务完成: status=${task.status}，实采 ${(task.items && task.items[0] && task.items[0].result
@@ -258,7 +258,7 @@ async function cmdQuery(args, opts) {
   }
   const task = await pollTask(client, taskId, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   printOk(task);
 }
@@ -275,7 +275,7 @@ async function cmdExport(args, opts) {
     process.stderr.write(`等待任务 ${taskId} 完成...\n`);
     await pollTask(client, taskId, {
       intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
     });
   }
 
@@ -415,10 +415,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

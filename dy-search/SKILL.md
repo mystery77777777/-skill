@@ -16,7 +16,7 @@ description: 抖音搜索视频采集工具（关键词搜索）。当用户需�
 
 封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用。输入**关键词 + 条数**，平台调度内网浏览器节点以真人滚动方式打开抖音搜索页（`/search/<关键词>?type=video`），拦截官方搜索接口响应，采集视频列表。
 
-- **能采什么**：搜索结果页的视频明细（`title` 视频文案、`digg_count` 点赞、`comment_count` 评论数、`collect_count` 收藏、`share_count` 分享数、`play_count` 播放量、`recommend_count` 推荐数、`author_nickname` 作者昵称、`author_sec_uid` / `author_uid`、`topics` 话题、`create_time` 发布时间、`duration_ms` 时长、`cover_url` 封面图、`url` 视频链接）。
+- **能采什么**：搜索结果页的视频明细（`title` 视频文案、`digg_count` 点赞、`comment_count` 评论数、`collect_count` 收藏、`share_count` 分享数、`play_count` 播放量、`recommend_count` 推荐数、`author_nickname` 作者昵称、`author_sec_uid` / `author_uid`、`topics` 话题、`create_time` 发布时间、`duration_ms` 时长、`cover_url` 封面图、`url` 视频链接、`mix_name` 合集名（2026-12-10 补采，无合集时为空串））。
 - **适用场景**：内容选题调研、竞品视频监测、达人/KOL 初筛、品类视频盘点、关键词热度摸底。
 - **采集方式**：内网浏览器节点拟人滚动搜索页 + 拦截官方接口（不调签名 API，风控风险由平台侧承担）。
 - **限制**：单任务 1 个关键词、1~500 条；节点滚动约 3-5 分钟（500 条约 5 分钟）。
@@ -36,7 +36,7 @@ description: 抖音搜索视频采集工具（关键词搜索）。当用户需�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name dy-search --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -46,6 +46,7 @@ description: 抖音搜索视频采集工具（关键词搜索）。当用户需�
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -164,7 +165,7 @@ node cli.js submit --keyword "机油" --count 50 --wait --timeout 600 --force --
 - `--sort`：0=综合排序 1=最多点赞 2=最新发布（默认 0）。
 - `--publish-time`：0=不限 1=一天内 7=一周内 180=半年内（默认 0）。
 - `--wait`：等待任务终态再返回（推荐）；`--timeout` 轮询超时（默认 600s）；`--interval` 轮询间隔（默认 5s）。
-- `--force`：跳过 24h 相同内容去重强制重提（幂等键混入时间戳）。
+- `--force`：已失效（后端无去重，重提即新任务）；保留仅为兼容旧命令行，可省略。
 
 `--wait` 完成后的输出示例：
 
@@ -233,7 +234,7 @@ node cli.js config show        # token 脱敏显示
 | 2003 | 需要图形验证码 | 终端无法完成，统一走 `--link`；仍无法解决拨打客服电话 18722121663 |
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
 | TIMEOUT | 等待超时（任务仍在跑） | 任务未丢：稍后 `query <task_id>` 查终态；预扣仍在，终态后按实采结算 |
-| 5001 | 采集服务暂不可用（无在线抖音节点/超时/风控） | 点数已全额返还；稍后重试；持续不可用提示联系客服 18722121663 |
+| 5001 | 采集服务暂不可用（节点回传超时/风控） | 点数已全额返还；稍后重试；持续不可用提示联系客服 18722121663 |
 | 4290 | 触发限流 | 稍等后重试（Retry-After） |
 | NETWORK_ERROR | 网络/服务不可达 | 检查 `config show` 的 base_url（退出码 4） |
 

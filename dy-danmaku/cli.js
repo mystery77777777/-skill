@@ -7,13 +7,26 @@ const { ApiClient, BizError, allowInsecureTls, skillHeaders, warnSkillResponse }
 const { loadConfig, saveConfig, resolveConfig, maskToken, configPaths, DEFAULT_BASE_URL } = require('./src/config');
 const { UsageError, printOk, printFail, exitWithError, parsePositiveNumber } = require('./src/output');
 const { handleFatal } = require('./src/pay');
+const { createSessionResult } = require('./src/session_result');
+
+// 会话结果主动回报 (2026-11-13): 过期/结束后把已采结果交给用户
+const SESSION = createSessionResult({
+  exportPath: '/api/v1/dy/danmaku/sessions',
+  csvPrefix: 'dy_danmaku',
+  label: '弹幕',
+  itemsKey: 'danmakus',
+  itemsCmd: 'danmakus',
+  // 弹幕明细路径是 /danmakus, 与评论类默认的 /comments 不同, 必须显式指定
+  methods: { get: 'getDyDanmakuSession', list: 'listDyDanmakuSessions', items: 'listDySessionDanmakus' },
+});
+const { reportEndedSession, cmdWatch, cmdInbox } = SESSION;
 
 const CAPABILITY = 'dy_danmaku';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const DOWNLOAD_TIMEOUT_MS = 60000;
 const VALUE_FLAGS = new Set(['yuan', 'channel', 'session', 'url', 'page', 'page-size', 'status',
-  'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry']);
-const BOOL_FLAGS = new Set(['help', 'link', 'check', 'version']);
+  'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry', 'interval', 'max-wait', 'days']);
+const BOOL_FLAGS = new Set(['help', 'link', 'check', 'version', 'no-export']);
 
 function camel(s) { return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase()); }
 function parseArgs(argv) {
@@ -47,6 +60,9 @@ const USAGE = `抖音视频弹幕分步采集 CLI（每个成功请求 1 点，�
   danmakus --session <id> [--page N] [--page-size N]
                                       拉取已采弹幕（免费）
   export --session <id> [--out 文件]   导出 CSV（免费）
+  watch --session <id> [--interval 10] [--max-wait 1800]
+                                    守候到会话结束/过期，自动整理已采结果并导出 CSV
+  inbox [--days 7] [--no-export]    列出「已结束但还没告诉过用户」的会话结果
   finish --session <id>               结束会话并释放节点（免费）
   sessions [--status active] [--page N]
                                       列出自己的会话（免费）
@@ -149,8 +165,7 @@ async function cmdStep(opts) {
   const sid = requireSessionId(opts);
   const client = clientFor(opts);
   process.stderr.write(`采集下一时间段: session=${sid}（成功即扣 1 点，含空页）...\n`);
-  const data = await client.request('POST', `/dy/danmaku/sessions/${encodeURIComponent(sid)}/step`, {
-    body: { type: 'page', root_cid: '' }, timeoutMs: 200000 });
+  const data = await client.stepDyDanmakuSession(sid, 'page', '');
   if (data.no_more) process.stderr.write('弹幕已全部采完（本次未扣费）。\n');
   else process.stderr.write(
     `第 ${data.page_no} 页 [${data.start_time || 0}-${data.end_time || 0}ms]: ` +
@@ -225,12 +240,20 @@ async function main() {
       return printOk(await clientFor(opts).request('POST', `/dy/danmaku/sessions/${encodeURIComponent(sid)}/finish`));
     }
     case 'export': return cmdExport(opts);
+    case 'watch': return cmdWatch(opts);
+    case 'inbox': return cmdInbox(opts);
     case 'quota': return printOk(await clientFor(opts).profile());
     case 'pay': {
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({ order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': {
       const cfg = resolveConfig(opts); requireToken(cfg);
@@ -243,4 +266,14 @@ async function main() {
   }
 }
 
-main().catch((e) => handleFatal(e, main, { usage: USAGE }));
+main().catch(async (e) => {
+  // 会话已结束/过期 (3006): 先把已采结果收敛出来交给用户, 不走通用错误处理
+  let opts = {};
+  try { opts = parseArgs(process.argv.slice(2)).opts || {}; } catch { /* 参数不全时忽略 */ }
+  try {
+    if (await reportEndedSession(e, opts)) return;
+  } catch (inner) {
+    process.stderr.write(`[session] 过期结果回报失败: ${inner && inner.message}\n`);
+  }
+  return handleFatal(e, main, { usage: USAGE });
+});

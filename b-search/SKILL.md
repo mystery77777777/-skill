@@ -16,8 +16,8 @@ description: B站关键词搜索采集工具。当用户需要按关键词搜索
 
 封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用：提交搜索关键词 + 页数 → 平台调度内网浏览器节点打开 B站搜索页（`search.bilibili.com/all?keyword=<kw>`）并**点分页器翻页**，拦截官方搜索接口（`x/web-interface/wbi/search/type`）响应 → 采集搜索结果视频列表。
 
-- **能采什么**：搜索结果视频的标题、简介、播放量（`view_count`）、弹幕（`danmaku_count`）、收藏（`collect_count`）、点赞（`like_count`）、UP 主昵称、封面、视频链接与 BV 号。
-- **不返回**：评论数/分享数/投币数（B站搜索接口不返回这三项，对应列为空串）。
+- **能采什么**：搜索结果视频的标题、简介、标签（`tags`）、分区（`category_name`）、播放量（`view_count`）、弹幕（`danmaku_count`）、评论数（`comment_count`）、收藏（`collect_count`）、点赞（`like_count`）、UP 主昵称、封面、视频链接与 BV 号。标签与分区页面上不显示，仅接口里有。
+- **不返回**：分享数/投币数（B站搜索接口不返回这两项，页面也不显示，未设对应字段）。
 - **排序**：按 B站默认结果序采集（Web 端无排序/发布时间筛选 UI，本 skill 不提供 `--sort` 参数）。
 - **适用场景**：选题调研、热点监测、竞品内容分析、达人筛选。
 - **省心机制**：按页计费（1~10 页，每页约 42 条）、结算按实采量退差、零结果或失败全额返还、Agent 友好（stdout 纯 JSON + 统一退出码）。
@@ -36,7 +36,7 @@ description: B站关键词搜索采集工具。当用户需要按关键词搜索
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name b-search --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -46,6 +46,7 @@ description: B站关键词搜索采集工具。当用户需要按关键词搜索
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -150,12 +151,12 @@ node cli.js logout --skill-name b-search --ai-entry <ai-entry>
 ```bash
 node cli.js submit --keyword "机油 评测" --skill-name b-search --ai-entry <ai-entry>
 node cli.js submit --keyword "机油" --pages 3 --wait --skill-name b-search --ai-entry <ai-entry>
-node cli.js submit --keyword "机油" --pages 3 --force --skill-name b-search --ai-entry <ai-entry>     # 跳过 24h 内容去重强制重提
+node cli.js submit --keyword "机油" --pages 3 --force --skill-name b-search --ai-entry <ai-entry>     # --force 已失效，直接重提即可
 ```
 
 - `--pages` 采集页数（1~10，默认 1；每页约 42 条）。
 - `--wait` 提交后轮询等待终态（推荐，默认超时 600s；节点翻页约 3-5 分钟）。
-- 幂等键按「关键词+页数」派生，同参数重试不重复扣费；同一用户同一关键词 24h 内默认去重，`--force` 可强制重提。
+- 幂等键按「关键词+页数」派生，后端不做去重，重试也会重复扣费；要拿最新数据加 `--force`（生成新任务并正常扣费）。
 
 不带 `--wait` 输出示例：
 
@@ -173,7 +174,8 @@ node cli.js submit --keyword "机油" --pages 3 --force --skill-name b-search --
    "result":{"keyword":"机油","requested_pages":3,"collected_count":126,
              "settle_charged":15,"refunded_diff":0,
              "videos":[{"bvid":"BV1GJ411x7h7","aid":"80433022","title":"机油怎么选？一篇讲透",
-                        "description":"...","view_count":"560000","danmaku_count":"2300",
+                        "description":"...","tags":"机油,保养","category_name":"汽车",
+                        "view_count":"560000","danmaku_count":"2300","comment_count":"156",
                         "collect_count":"3200","like_count":"12000",
                         "author_nickname":"老司机说车","cover_url":"...",
                         "url":"https://www.bilibili.com/video/BV1GJ411x7h7"}]}}]}}
@@ -181,7 +183,7 @@ node cli.js submit --keyword "机油" --pages 3 --force --skill-name b-search --
 
 **解读要点（agent 必读）**：
 - `collected_count` 是**实采条数**；`settle_charged` 是实收点数，`refunded_diff` 是退还的差额点数——向用户汇报时用这两个字段，不要只报预扣数。
-- 互动数字段为**字符串**，**空串 = 该指标未采集到**（搜索接口不返回评论/分享/投币，这几列恒为空），不是 0。
+- 互动数字段为**字符串**，**空串 = 该指标未采集到**，不是 0。评论数取自搜索接口的 `review`；搜索接口不返回分享/投币，所以没有这两项。
 - 一页约 42 条是实测值，实际每页条数由浏览器视口动态算出，会有浮动。
 
 ### query — 查询任务 / 拉取结果
@@ -214,7 +216,7 @@ node cli.js config show        # token 脱敏显示
 1. 确认是**关键词**不是链接（含 `bilibili.com`/`b23.tv` 的一律拒绝，引导改用 `b-collect`）。
 2. `node cli.js quota --skill-name b-search --ai-entry <ai-entry>` — 确认剩余点数 ≥ `页数`。
 3. `node cli.js submit --keyword "<关键词>" --pages N --wait --skill-name b-search --ai-entry <ai-entry>` — 一步拿到终态结果（节点翻页约 3-5 分钟）。
-4. 解析 stdout JSON：把 `result.videos` 整理成表格返回给用户（标题/UP主/播放/弹幕/收藏/点赞），并如实汇报 `settle_charged`（实收点数）与 `refunded_diff`（退差点数）。
+4. 解析 stdout JSON：把 `result.videos` 整理成表格返回给用户（标题/UP主/播放/弹幕/评论/收藏/点赞），并如实汇报 `settle_charged`（实收点数）与 `refunded_diff`（退差点数）。
 5. 用户要文件时：`node cli.js export <task_id> --wait --out B站搜索结果.csv --skill-name b-search --ai-entry <ai-entry>`，把 CSV 路径交给用户。
 
 ## 错误处理指引
@@ -237,7 +239,7 @@ node cli.js config show        # token 脱敏显示
 - 提交时按**请求页数预扣**（一页 = 1 点数）；关键词不合法不扣费。
 - **自动退差**：结算按实采量 `ceil(实采条数/42)`，多扣的差额自动返还（`refunded_diff`）。
 - **全额返还**：零结果、采集失败、服务侧故障（无在线 B站节点/超时/风控拦截）。
-- 同一用户同一关键词 24h 内默认去重；`--force` 强制重提会正常扣费。
+- 每次提交都是新任务并扣点：同一内容重提（无论带不带 `--force`）都会重新采集、重新计费。
 
 ## 红线
 

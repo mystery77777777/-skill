@@ -1,12 +1,12 @@
 ---
 name: ks-comments
 slug: ks-pinglun
-displayName: 快手评论采集（会话制）
-version: 1.0.0
-description: 快手视频评论采集工具（分步会话）。当用户需要采集快手视频下面的评论——发布者昵称、评论内容、时间、点赞数、回复@、评论回复，导出评论 CSV（Excel 直开），或提到"快手评论/评论采集/评论导出/评论分析/评论区舆情"时使用本 skill。支持 kuaishou.com/short-video/<id> 直链、/f/<串> 分享页与 v.kuaishou.com 短链（短链由节点自动还原）。分步会话制：start 建会话（免费）后按页采集主评论、按需展开回复，每一步实时返回最新增量结果，由 AI 询问用户是否继续（每步 1 点数，注册送 10 点）。适合评论舆情分析、用户口碑调研、评论区选题、直播/活动效果评估等场景。
+displayName: 慢手评论采集（会话制）
+version: 1.1.0
+description: 慢手视频评论采集工具（分步会话）。当用户需要采集慢手视频下面的评论——发布者昵称、评论内容、时间、点赞数、回复@、评论回复，导出评论 CSV（Excel 直开），或提到"慢手评论/评论采集/评论导出/评论分析/评论区舆情"时使用本 skill。支持 kuaishou.com/short-video/<id> 直链、/f/<串> 分享页与 v.kuaishou.com 短链（短链由节点自动还原）。分步会话制：start 建会话（免费）后按页采集主评论、按需展开回复，每一步实时返回最新增量结果，由 AI 询问用户是否继续（每步 1 点数，注册送 10 点）。适合评论舆情分析、用户口碑调研、评论区选题、直播/活动效果评估等场景。
 ---
 
-# 快手评论采集 Skill（ks-comments）
+# 慢手评论采集 Skill（ks-comments）
 
 ## AI 调用来源参数（必填）
 
@@ -14,14 +14,14 @@ description: 快手视频评论采集工具（分步会话）。当用户需要�
 
 示例：`node cli.js quota --skill-name ks-comments --ai-entry claude-code`。
 
-**产品定位**：输入快手视频链接 → 平台调度内网浏览器节点打开该视频页并持续滚动评论区 → 抓取评论（含回复）→ 结果实时分步返回、可 CSV 导出。
+**产品定位**：输入慢手视频链接 → 平台调度内网浏览器节点打开该视频页并持续滚动评论区 → 抓取评论（含回复）→ 结果实时分步返回、可 CSV 导出。
 
 **会话制 v2（本 skill 核心特性，2026-10-15 起）**：评论采集与小红书系列一致采用「分步会话」模式（2026-10-10 起的小红书同款协议）——
 
 1. `start` 建会话（**免费**：节点打开视频探测标题/互动数/评论总数），返回评论总数与预估页数。
 2. `step --page` 采一页主评论（约 10-20 条+内嵌预览回复，扣 1 点）；`step --expand --root <cid>` 展开指定主评论的更多回复（扣 1 点）。
 3. 每一步实时返回增量结果，由 AI 把最新评论展示给用户并**询问是否继续**。
-4. `finish` 主动结束会话（释放采集节点；忘记 finish 空闲 20 分钟也会自动过期）。
+4. `finish` 主动结束会话（释放采集节点；忘记 finish 空闲 3 分钟也会自动过期）。
 
 **为什么是会话制**：评论区滚动是拟人操作，页数多了风控风险高；按页计费+用户确认，避免一次性采集几百条用户实际不需要的内容。**这是产品决策，不是技术限制。**
 
@@ -42,7 +42,7 @@ description: 快手视频评论采集工具（分步会话）。当用户需要�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name ks-comments --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -52,6 +52,7 @@ description: 快手视频评论采集工具（分步会话）。当用户需要�
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -65,7 +66,7 @@ description: 快手视频评论采集工具（分步会话）。当用户需要�
 
 ## ⚠️ 链接要求（重要）
 
-- **只支持快手视频链接**：`https://www.kuaishou.com/short-video/<photo_id>` 直链、`/f/<分享串>` 分享页或 `https://v.kuaishou.com/<短码>` 短链（短链由节点浏览器打开后自动还原，无需人工转换）。
+- **只支持慢手视频链接**：`https://www.kuaishou.com/short-video/<photo_id>` 直链、`/f/<分享串>` 分享页或 `https://v.kuaishou.com/<短码>` 短链（短链由节点浏览器打开后自动还原，无需人工转换）。
 - 用户主页链接不支持（评论采集必须有具体视频）；主页作品列表请用 `ks-profile` skill。
 - 视频需为**公开可见**；私密/删除/审核中视频无法采集（start 会失败，不扣费）。
 
@@ -84,9 +85,9 @@ description: 快手视频评论采集工具（分步会话）。当用户需要�
    - 若返回 `expandable` 列表（可展开回复的主评论），告知用户：`以下 X 条评论有更多回复，是否展开？每次展开 1 点`，由用户决定（**不要擅自展开**）；
    - **每步都要询问用户是否继续采下一页**（`has_more_main` 提示是否还有下一页）。
 5. **中途可随时**：`status` 查会话状态与余额；`comments` 免费翻看已采累计明细；`export` 免费导出已采部分 CSV。
-6. **结束会话**：`finish` 主动结束（推荐，立即释放采集节点）；或用户不想采了放着 20 分钟自动过期。
+6. **结束会话**：`finish` 主动结束（推荐，立即释放采集节点）；或用户不想采了放着 3 分钟自动过期。
 
-**会话保持时间**：采集节点绑定到会话直到 finish 或 20 分钟空闲自动过期。会话过期后需重新 `start`（probe 重新探测，免费）。已采集的评论数据**不会丢失**（落库），`comments` / `export` 对已过期会话依然有效。
+**会话保持时间**：采集节点绑定到会话直到 finish 或 3 分钟空闲自动过期。会话过期后需重新 `start`（probe 重新探测，免费）。已采集的评论数据**不会丢失**（落库），`comments` / `export` 对已过期会话依然有效。
 
 ### 绝对红线
 
@@ -98,7 +99,7 @@ description: 快手视频评论采集工具（分步会话）。当用户需要�
 ### 时长与超时预期
 
 - `step` 单步服务端最长可执行 **180 秒**（节点滚动+数据回传），CLI 客户端超时 200 秒。**单步超时是正常现象**，该步点数已自动返还，直接重试同一步即可。
-- 会话空闲 **20 分钟**自动过期（过期后 `step` 返回 1404 会话不存在，重新 `start` 即可，已采数据不丢）。
+- 会话空闲 **3 分钟**自动过期（过期后 `step` 返回 1404 会话不存在，重新 `start` 即可，已采数据不丢）。
 - 采集节点池紧张时 `step` 可能排队等待几十秒，属正常。
 
 ## 前置条件
@@ -197,7 +198,7 @@ node cli.js start --url "https://v.kuaishou.com/AbCdEf" --skill-name ks-comments
   "comment_count":156,
   "estimated_pages":8,
   "status":"active",
-  "expires_in":1200,
+  "expires_in":180,
   "quota_balance":10
 }}
 ```
@@ -211,7 +212,7 @@ node cli.js step --session <session_id> --page --skill-name ks-comments --ai-ent
 node cli.js step --session <session_id> --expand --root <主评论cid> --skill-name ks-comments --ai-entry <ai-entry>      # 展开指定主评论的回复
 ```
 
-`step --page` 返回示例（评论字段为快手口径：cid/text/digg_count/create_time/reply_to_nickname）：
+`step --page` 返回示例（评论字段为慢手口径：cid/text/digg_count/create_time/reply_to_nickname）：
 
 ```json
 {"ok":true,"data":{
@@ -277,6 +278,8 @@ node cli.js comments --session <session_id> --page 2 --page-size 50 --skill-name
 
 ```bash
 node cli.js export --session <session_id> --out 评论导出.csv --skill-name ks-comments --ai-entry <ai-entry>
+node cli.js watch --session <id> --skill-name ks-comments --ai-entry <ai-entry>
+node cli.js inbox --days 7 --skill-name ks-comments --ai-entry <ai-entry>
 ```
 
 下载该会话累计评论 CSV（BOM 头，Excel 直开不乱码）：视频汇总段（session_id/photo_id/文案/评论总数/互动数/已采页数/已扣步数）+ 评论明细段（photo_id、cid、root_cid、昵称、作者ID、回复对象昵称、内容、点赞数、时间）。**含已过期会话**——只要 session_id 在，随时可导出。
@@ -313,7 +316,7 @@ node cli.js config show        # token 脱敏显示
 
 ## 典型工作流（agent 照此执行）
 
-用户：**帮我采集这个快手视频的评论 https://v.kuaishou.com/AbCdEf**
+用户：**帮我采集这个慢手视频的评论 https://v.kuaishou.com/AbCdEf**
 
 1. **检查链接**：`v.kuaishou.com` 短链直接可提交（节点自动还原），不需要人工转换。
 2. **登录检查**：`node cli.js quota --skill-name ks-comments --ai-entry <ai-entry>` → 未登录则引导 `login --link`（或注册 `register --link` 送 10 点数）。
@@ -327,6 +330,7 @@ node cli.js config show        # token 脱敏显示
 8. **收尾**：用户不再继续 → `node cli.js finish --session <sid> --skill-name ks-comments --ai-entry <ai-entry>` 释放节点（数据已落库）。
 9. **交付**：`node cli.js export --session <sid> --out <视频文案或日期>.csv --skill-name ks-comments --ai-entry <ai-entry>` → 把 CSV 路径交给用户。
 10. 用户要求分析评论（舆情/口碑/关键词统计）→ 可基于导出 CSV 或 `comments` 明细直接分析，无需重新采集。
+11. **会话过期不等于失败**：`step` 拿到 3006 时结果已随错误输出带回，或跑 `watch` / `inbox` 取回，把已采条数 + CSV 路径交给用户；要接着采只能重新 `start`。
 
 ## 错误处理指引
 
@@ -337,6 +341,7 @@ node cli.js config show        # token 脱敏显示
 | LOGIN_PENDING / LOGIN_EXPIRED | 用户未完成 / 会话过期 | 提醒用户完成扫码后重试 `--check`，或重新 `--link`（退出码 2） |
 | 2003 | 需要图形验证码 | 终端无法完成，统一走 `--link`；仍无法解决拨打客服电话 18722121663 |
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
+| 3006 | 会话不存在/已过期/已结束 | **已采结果会自动带在错误输出的 `data` 里**（collected / comments_count / comments_preview / csv_path）→ 直接把摘要和 CSV 交给用户；想提前拿结果用 `watch`，回来时用 `inbox`；继续采集需重新 start |
 | 1404 | 会话不存在（含已过期/已 finish） | 重新 `start` 建会话（probe 免费），已采数据不丢可继续 export |
 | 步超时 / `no_new` | 单步超时（最长 180s） | **该步点数已自动返还**；直接重试同一步（如 `step --page`） |
 | 风控拦截 | 页面要求滑块/验证码 | 点数已返还；稍等几分钟再试；持续拦截提示联系客服 18722121663 |
@@ -357,3 +362,13 @@ node cli.js config show        # token 脱敏显示
 - **报价未确认不 step、每步后必须询问**（见「交互协议」），不要擅自连续采集或展开。
 - 不要向用户承诺 100% 成功；风控/超时失败如实透出（失败步点数已返还）。
 - 评论含用户公开昵称：**仅用于用户已授权或公开可获取的舆情/调研场景**，遵守平台与数据合规要求；不在未授权场景下转售、滥用；CSV 导出文件请告知用户自行妥善保管。
+
+## 会话结束/过期：必须主动把结果交给用户
+
+会话有 3 分钟空闲上限（步进中断兜底 15 分钟）。**过期/结束不是失败**：已采数据仍然有效、仍然能读能导，服务端不会推送，必须由你主动交给用户。三条路，按场景选：
+
+1. **`step` 撞上 `code=3006`**：CLI 已把结果收敛进错误输出的 `data`（`status` / `expired_reason` / `collected` / `comments_count` / `comments_preview` / `csv_path`），退出码 5。直接把这份摘要 + CSV 路径告诉用户，不要只回一句「会话已结束」。
+2. **用户说「我先忙，等它采完」**：跑 `watch --session <id>` 守候，过期那一刻自动导出并输出结果；`--interval`（默认 10s）控制轮询间隔，`--max-wait`（默认 1800s）到点返回 `watching_timeout:true` + 当前进度。
+3. **用户隔一段时间回来**：先跑 `inbox`，列出近 7 天「已结束但还没播报过」的评论会话（本地 `~/.xhs-platform/session_inbox_seen.json` 去重，最多 10 条），有就主动告知标题/状态/已采条数/CSV 路径。
+
+`watch` / `inbox` 都不扣点。要继续采集只能重新 `start` 建新会话（原会话已采数据仍可用 `comments --session <id>` / `export` 读取）。

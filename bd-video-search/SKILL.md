@@ -33,7 +33,7 @@ description: 好看视频（百度旗下，haokan.baidu.com）首页推荐流采
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name bd-video-search --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -41,6 +41,7 @@ description: 好看视频（百度旗下，haokan.baidu.com）首页推荐流采
 ## 客服支持
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -55,7 +56,7 @@ description: 好看视频（百度旗下，haokan.baidu.com）首页推荐流采
 |---|---|---|
 | `--pages` | 1~10（每页 12 条，滚动加载，页数越多耗时越长） | 1 |
 | `--wait` | 等待任务跑完再返回（默认超时 600s） | 关 |
-| `--force` | 跳过 24h 内容去重强制重提 | 关 |
+| `--force` | 已失效（后端无去重，重提即新任务） | 关 |
 
 - 只采**首页推荐流**（`https://haokan.baidu.com/?sfrom=baidu-top`），不支持按关键词搜索——好看没有免签名的搜索接口。
 - 推荐流是**个性化**的：不同时间/不同浏览器环境拿到的列表不同，重复提交会出现相同视频，属正常。
@@ -96,7 +97,7 @@ node cli.js config show
 ```bash
 node cli.js submit --skill-name bd-video-search --ai-entry <ai-entry>                       # 1 页（12 条）
 node cli.js submit --pages 3 --wait --skill-name bd-video-search --ai-entry <ai-entry>      # 3 页（约 36 条）
-node cli.js submit --pages 2 --force --skill-name bd-video-search --ai-entry <ai-entry>     # 跳过 24h 去重
+node cli.js submit --pages 2 --force --skill-name bd-video-search --ai-entry <ai-entry>     # --force 已失效
 ```
 
 输出示例（不带 `--wait`）：
@@ -165,7 +166,7 @@ node cli.js export <task_id> --wait --out 好看视频.csv --skill-name bd-video
 
 - 预扣 = 请求页数；结算按**实采页数**退差（不满 12 条也按一页计）。
 - **零结果或失败全额返还**（推荐流空、页面异常、无在线节点、超时）。
-- 同一用户同一页数 24h 内默认去重；`--force` 强制重提会正常扣费。
+- 每次提交都是新任务并扣点：同一内容重提（无论带不带 `--force`）都会重新采集、重新计费。
 
 ## 红线
 

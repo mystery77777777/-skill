@@ -83,7 +83,7 @@ const USAGE = `小红书长链转短链 CLI (长链 → xhslink.com 短链)
   submit --url <长链> [--url ...] [--file <路径>] [--wait] [--interval 秒] [--timeout 秒]
                                     [--force]
                                     提交转短链任务（1~50 条；--file 按行读取, 忽略空行与 # 注释；
-                                    --force 跳过 24h 内容去重强制重提）
+                                    --force 已失效（重提即新任务））
                                     仅接受 xiaohongshu.com /explore/ 或 /discovery/item/ 长链
                                     （不接受 xhslink 短链, 无需 xsec_token）
   query <task_id> [--wait]          查询任务状态与结果
@@ -222,8 +222,8 @@ async function cmdSubmit(opts) {
   const urls = collectUrls(opts);
   validateLongUrls(urls);
   const items = urls.map((long_url, i) => ({ id: i + 1, payload: { long_url } }));
-  // 幂等键按内容派生: 同批内容重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按内容派生 (仅审计留痕: 后端不做去重, 重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = urls.join('\n') + (opts.force ? `\n#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
   process.stderr.write(`提交 ${items.length} 条长链转短链任务（幂等键 ${idempotencyKey}${opts.force ? ', force' : ''}）...\n`);
@@ -402,10 +402,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

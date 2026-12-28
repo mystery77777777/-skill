@@ -105,7 +105,7 @@ const USAGE = `蒲公英博主详情 CLI (采博主基础信息/数据总览/粉
                                     提交博主详情采集任务（单次最多 ${MAX_BATCH} 位；
                                     受理蒲公英博主详情链接 / 小红书博主主页链接 / 24 位博主 ID）
                                     --deep 深度档（12 组数据表现全跑, 价格不变, 耗时约 3-5 倍）
-                                    --force 跳过 24h 内容去重强制重提；
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --wait 等待结果, 默认超时 600s）
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>] [--timeout 秒]
@@ -314,8 +314,8 @@ async function cmdSubmit(opts) {
   const { price } = await fetchPrice(cfg.baseUrl);
   const estimatedPoints = items.length * price;
 
-  // 幂等键按内容派生: 同批内容重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按内容派生 (仅审计留痕: 后端不做去重, 重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = refs.join('\n') + `|deep=${deep ? 1 : 0}`
     + (opts.force ? `\n#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
@@ -338,7 +338,7 @@ async function cmdSubmit(opts) {
   process.stderr.write(`任务已创建 task_id=${data.task_id}，等待节点采集（每位约 5-20s）...\n`);
   const task = await pollTask(client, data.task_id, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   process.stderr.write(
     `任务完成: status=${task.status}，实采 ${(task.items && task.items[0] && task.items[0].result
@@ -359,7 +359,7 @@ async function cmdQuery(args, opts) {
   }
   const task = await pollTask(client, taskId, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   printOk(task);
 }
@@ -375,7 +375,7 @@ async function cmdExport(args, opts) {
     process.stderr.write(`等待任务 ${taskId} 完成...\n`);
     await pollTask(client, taskId, {
       intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
     });
   }
 
@@ -513,10 +513,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

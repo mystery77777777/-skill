@@ -93,7 +93,7 @@ const USAGE = `好看视频页采集 CLI (首页推荐流)
   login --check --access-token <串> 用户完成授权后确认并保存 token
   submit [--pages N] [--wait] [--timeout 秒] [--force]
                                     提交好看视频采集任务（每页 12 条，1~10 页；
-                                    --force 跳过 24h 内容去重强制重提；
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --wait 等待结果, 默认超时 600s）
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>] [--timeout 秒]
@@ -197,8 +197,8 @@ async function cmdSubmit(opts) {
     id: 1,
     payload: { pages },
   }];
-  // 幂等键按参数派生: 同参数重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按参数派生 (仅审计留痕: 后端不做去重, 同键重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = `bd_video|${pages}|${price}`
     + (opts.force ? `|#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
@@ -220,7 +220,7 @@ async function cmdSubmit(opts) {
   process.stderr.write(`任务已创建 task_id=${data.task_id}，等待节点采集（每页约 10-20 秒）...\n`);
   const task = await pollTask(client, data.task_id, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   process.stderr.write(
     `任务完成: status=${task.status}，实采 ${(task.items && task.items[0] && task.items[0].result
@@ -241,7 +241,7 @@ async function cmdQuery(args, opts) {
   }
   const task = await pollTask(client, taskId, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   printOk(task);
 }
@@ -257,7 +257,7 @@ async function cmdExport(args, opts) {
     process.stderr.write(`等待任务 ${taskId} 完成...\n`);
     await pollTask(client, taskId, {
       intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
     });
   }
 
@@ -395,10 +395,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

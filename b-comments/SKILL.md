@@ -2,7 +2,7 @@
 name: b-comments
 slug: b-pinglun
 displayName: B站评论采集（会话制）
-version: 1.0.0
+version: 1.1.1
 description: B站视频评论采集工具（分步会话）。当用户需要采集 B站视频下面的评论——发布者昵称、评论内容、时间、点赞数、回复@、二级回复，导出评论 CSV（Excel 直开），或提到"B站评论/评论采集/评论导出/评论分析/评论区舆情/弹幕区之外的评论"时使用本 skill。支持 bilibili.com/video/<BV号>、/video/av<数字> 直链与 b23.tv 短链（短链由节点自动还原）。分步会话制：start 建会话（免费）后按页采集主评论、按需翻页展开二级回复，每一步实时返回最新增量结果，由 AI 询问用户是否继续（每步 1 点数，注册送 10 点）。适合评论舆情分析、用户口碑调研、评论区选题、活动/投放效果评估等场景。
 ---
 
@@ -21,7 +21,7 @@ description: B站视频评论采集工具（分步会话）。当用户需要采
 1. `start` 建会话（**免费**：节点打开视频页解析 SSR 状态，探测标题/互动数/评论总数），返回评论总数与预估页数。
 2. `step --page` 采一页主评论（实测 20 条/页 + 内嵌预览回复，扣 1 点）；`step --expand --root <cid>` 翻指定主评论的**下一页二级回复**（约 20 条，扣 1 点）。
 3. 每一步实时返回增量结果，由 AI 把最新评论展示给用户并**询问是否继续**。
-4. `finish` 主动结束会话（释放采集节点；忘记 finish 空闲 20 分钟也会自动过期）。
+4. `finish` 主动结束会话（释放采集节点；忘记 finish 空闲 3 分钟也会自动过期）。
 
 **为什么是会话制**：评论接口高频翻页风控风险高；按页计费 + 用户确认，避免一次性采集几百条用户实际不需要的内容。**这是产品决策，不是技术限制。**
 
@@ -42,7 +42,7 @@ description: B站视频评论采集工具（分步会话）。当用户需要采
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name b-comments --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -51,8 +51,7 @@ description: B站视频评论采集工具（分步会话）。当用户需要采
 
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
-- **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
-- **客服电话**：**18722121663**
+- 客服电话（可选公开渠道）：18722121663
 
 ## 收费价格
 
@@ -84,9 +83,9 @@ description: B站视频评论采集工具（分步会话）。当用户需要采
    - 若返回 `expandable` 列表（可展开回复的主评论），告知用户：`以下 X 条评论有二级回复，是否展开？每翻一页 1 点`，由用户决定（**不要擅自展开**）；
    - **每步都要询问用户是否继续采下一页**（`has_more_main` 提示是否还有下一页）。
 5. **中途可随时**：`status` 查会话状态与余额；`comments` 免费翻看已采累计明细；`export` 免费导出已采部分 CSV。
-6. **结束会话**：`finish` 主动结束（推荐，立即释放采集节点）；或用户不想采了放着 20 分钟自动过期。
+6. **结束会话**：`finish` 主动结束（推荐，立即释放采集节点）；或用户不想采了放着 3 分钟自动过期。
 
-**会话保持时间**：采集节点绑定到会话直到 finish 或 20 分钟空闲自动过期。会话过期后需重新 `start`（probe 重新探测，免费）。已采集的评论数据**不会丢失**（落库），`comments` / `export` 对已过期会话依然有效。
+**会话保持时间**：采集节点绑定到会话直到 finish 或 3 分钟空闲自动过期。会话过期后需重新 `start`（probe 重新探测，免费）。已采集的评论数据**不会丢失**（落库），`comments` / `export` 对已过期会话依然有效。
 
 ### 绝对红线
 
@@ -98,7 +97,7 @@ description: B站视频评论采集工具（分步会话）。当用户需要采
 ### 时长与超时预期
 
 - `step` 单步服务端最长可执行 **180 秒**（节点翻页 + 数据回传），CLI 客户端超时 200 秒。**单步超时是正常现象**，该步点数已自动返还，直接重试同一步即可。
-- 会话空闲 **20 分钟**自动过期（过期后 `step` 返回 1404 会话不存在，重新 `start` 即可，已采数据不丢）。
+- 会话空闲 **3 分钟**自动过期（过期后 `step` 返回 1404 会话不存在，重新 `start` 即可，已采数据不丢）。
 - 采集节点池紧张时 `step` 可能排队等待几十秒，属正常。
 
 ## 前置条件
@@ -214,7 +213,7 @@ node cli.js step --session <session_id> --page --skill-name b-comments --ai-entr
 node cli.js step --session <session_id> --expand --root <主评论cid> --skill-name b-comments --ai-entry <ai-entry>      # 翻该主评论的下一页二级回复
 ```
 
-`step --page` 返回示例（评论字段为 B站口径：cid/text/digg_count/create_time/reply_to_nickname）：
+`step --page` 返回示例（评论字段为 B站口径：cid/text/digg_count/create_time/reply_to_nickname/ip_label/user_level 等；置顶评论并入第一批并带 `is_top: 1`）：
 
 ```json
 {"ok":true,"data":{
@@ -224,6 +223,8 @@ node cli.js step --session <session_id> --expand --root <主评论cid> --skill-n
   "comments":[
     {"cid":"7350000000000000001","nickname":"车友A","text":"美孚1号真不错",
      "create_time":1773547200,"digg_count":"23","sub_count":3,
+     "ip_label":"江苏","user_gender":"男","user_level":5,"official_verify":"",
+     "is_top":0,"is_author":0,"is_up_liked":0,"is_up_replied":0,
      "sub_comments":[{"cid":"7350000000000000002","nickname":"车友B","text":"同感",
                       "reply_to_nickname":"车友A"}]}
   ],
@@ -283,15 +284,17 @@ node cli.js comments --session <session_id> --skill-name b-comments --ai-entry <
 node cli.js comments --session <session_id> --page 2 --page-size 50 --skill-name b-comments --ai-entry <ai-entry>
 ```
 
-返回该会话**累计**采集的全部评论（主评论+二级回复，分页），落库数据，会话过期后依然可查。字段含 `bvid`、`aid`、`cid`、`root_cid`、`nickname`、`author_id`、`reply_to_nickname`、`text`、`digg_count`、`create_time`（`root_cid` 为空即主评论）。
+返回该会话**累计**采集的全部评论（主评论+二级回复，分页），落库数据，会话过期后依然可查。字段含 `bvid`、`aid`、`cid`、`root_cid`、`nickname`、`author_id`、`reply_to_nickname`（被回复人昵称，一级评论为空；二级回复只有正文带「回复 @昵称 :」前缀时才有值，直接回复主评论的留空，不做推导）、`text`、`digg_count`、`create_time`（`root_cid` 为空即主评论），以及 `ip_label`（IP 属地）、`user_gender`（性别）、`user_level`（等级）、`official_verify`（认证说明）、`sub_count`（该评论的回复总数）、`is_top`（置顶）、`is_author`（UP 主本人的评论）、`is_up_liked`（被 UP 主点赞）、`is_up_replied`（被 UP 主回复）；标记类字段 1=是 0=否。
 
 ### export — 导出会话结果 CSV（免费）
 
 ```bash
 node cli.js export --session <session_id> --out 评论导出.csv --skill-name b-comments --ai-entry <ai-entry>
+node cli.js watch --session <id> --skill-name b-comments --ai-entry <ai-entry>
+node cli.js inbox --days 7 --skill-name b-comments --ai-entry <ai-entry>
 ```
 
-下载该会话累计评论 CSV（BOM 头，Excel 直开不乱码）：视频汇总段（session_id/bvid/aid/标题/评论总数/点赞/收藏/播放/UP主/已采页数/主评论数/回复数/已扣步数/状态）+ 评论明细段（bvid、aid、cid、root_cid、昵称、作者ID、回复对象昵称、内容、点赞数、时间）。**含已过期会话**——只要 session_id 在，随时可导出。
+下载该会话累计评论 CSV（BOM 头，Excel 直开不乱码）：视频汇总段（session_id/bvid/aid/标题/评论总数/点赞/收藏/播放/UP主/已采页数/主评论数/回复数/已扣步数/状态）+ 评论明细段（bvid、aid、cid、root_cid、昵称、作者ID、回复对象昵称、内容、点赞数、时间、IP属地、性别、等级、认证、回复数、置顶、UP主评论、UP主赞过、UP主回复过）。**含已过期会话**——只要 session_id 在，随时可导出。
 
 ### finish — 结束会话（免费）
 
@@ -339,6 +342,7 @@ node cli.js config show        # token 脱敏显示
 8. **收尾**：用户不再继续 → `node cli.js finish --session <sid> --skill-name b-comments --ai-entry <ai-entry>` 释放节点（数据已落库）。
 9. **交付**：`node cli.js export --session <sid> --out <稿件标题或日期>.csv --skill-name b-comments --ai-entry <ai-entry>` → 把 CSV 路径交给用户。
 10. 用户要求分析评论（舆情/口碑/关键词统计）→ 可基于导出 CSV 或 `comments` 明细直接分析，无需重新采集。
+11. **会话过期不等于失败**：`step` 拿到 3006 时结果已随错误输出带回，或跑 `watch` / `inbox` 取回，把已采条数 + CSV 路径交给用户；要接着采只能重新 `start`。
 
 ## 错误处理指引
 
@@ -349,6 +353,7 @@ node cli.js config show        # token 脱敏显示
 | LOGIN_PENDING / LOGIN_EXPIRED | 用户未完成 / 会话过期 | 提醒用户完成扫码后重试 `--check`，或重新 `--link`（退出码 2） |
 | 2003 | 需要图形验证码 | 终端无法完成，统一走 `--link`；仍无法解决拨打客服电话 18722121663 |
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
+| 3006 | 会话不存在/已过期/已结束 | **已采结果会自动带在错误输出的 `data` 里**（collected / comments_count / comments_preview / csv_path）→ 直接把摘要和 CSV 交给用户；想提前拿结果用 `watch`，回来时用 `inbox`；继续采集需重新 start |
 | 1404 | 会话不存在（含已过期/已 finish/稿件不可见） | 重新 `start` 建会话（probe 免费），已采数据不丢可继续 export |
 | 步超时 / `refunded_this_step` | 单步超时（最长 180s）或本步 0 条 | **该步点数已自动返还**；直接重试同一步（如 `step --page`） |
 | 风控拦截 | 页面要求滑块/验证码 | 点数已返还；稍等几分钟再试；持续拦截提示联系客服 18722121663 |
@@ -369,3 +374,13 @@ node cli.js config show        # token 脱敏显示
 - **报价未确认不 step、每步后必须询问**（见「交互协议」），不要擅自连续采集或展开。
 - 不要向用户承诺 100% 成功；风控/超时失败如实透出（失败步点数已返还）。
 - 评论含用户公开昵称：**仅用于用户已授权或公开可获取的舆情/调研场景**，遵守平台与数据合规要求；不在未授权场景下转售、滥用；CSV 导出文件请告知用户自行妥善保管。
+
+## 会话结束/过期：必须主动把结果交给用户
+
+会话有 3 分钟空闲上限（步进中断兜底 15 分钟）。**过期/结束不是失败**：已采数据仍然有效、仍然能读能导，服务端不会推送，必须由你主动交给用户。三条路，按场景选：
+
+1. **`step` 撞上 `code=3006`**：CLI 已把结果收敛进错误输出的 `data`（`status` / `expired_reason` / `collected` / `comments_count` / `comments_preview` / `csv_path`），退出码 5。直接把这份摘要 + CSV 路径告诉用户，不要只回一句「会话已结束」。
+2. **用户说「我先忙，等它采完」**：跑 `watch --session <id>` 守候，过期那一刻自动导出并输出结果；`--interval`（默认 10s）控制轮询间隔，`--max-wait`（默认 1800s）到点返回 `watching_timeout:true` + 当前进度。
+3. **用户隔一段时间回来**：先跑 `inbox`，列出近 7 天「已结束但还没播报过」的评论会话（本地 `~/.xhs-platform/session_inbox_seen.json` 去重，最多 10 条），有就主动告知标题/状态/已采条数/CSV 路径。
+
+`watch` / `inbox` 都不扣点。要继续采集只能重新 `start` 建新会话（原会话已采数据仍可用 `comments --session <id>` / `export` 读取）。

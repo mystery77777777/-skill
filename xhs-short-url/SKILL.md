@@ -35,7 +35,7 @@ description: 小红书笔记长链批量转短链工具（xhslink.com 短链）�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name xhs-short-url --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -45,6 +45,7 @@ description: 小红书笔记长链批量转短链工具（xhslink.com 短链）�
 注册或使用过程中遇到任何问题（注册失败、点数充值、结果异常等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -82,7 +83,7 @@ node cli.js register --check --access-token "<串>" --skill-name xhs-short-url -
 node cli.js login --link --skill-name xhs-short-url --ai-entry <ai-entry>                           # 登录引导
 node cli.js login --check --access-token "<串>" --skill-name xhs-short-url --ai-entry <ai-entry>    # 用户登录完成后确认保存 token
 node cli.js submit --url "<长链>" [--url ...] [--file urls.txt] [--wait] --skill-name xhs-short-url --ai-entry <ai-entry>
-node cli.js submit --file urls.txt --wait --force --skill-name xhs-short-url --ai-entry <ai-entry>  # 跳过 24h 内容去重强制重提
+node cli.js submit --file urls.txt --wait --force --skill-name xhs-short-url --ai-entry <ai-entry>  # --force 已失效，直接重提即可
 node cli.js query <task_id> [--wait] --skill-name xhs-short-url --ai-entry <ai-entry>               # 查询任务
 node cli.js export <task_id> --wait --out out.csv --skill-name xhs-short-url --ai-entry <ai-entry>  # 导出 CSV
 node cli.js quota --skill-name xhs-short-url --ai-entry <ai-entry>                                  # 查询点数
@@ -134,7 +135,7 @@ node cli.js config show                            # 查看配置（token 脱敏
 - 每条**有效**长链扣 1 点数（提交时预扣）；无效链接（短链/非官方域名/格式错误）不扣费。
 - 服务侧失败（网络、cookie/签名缺失、连续限流）自动按条返还点数（`refunded_quota` 体现）。
 - 已进入转换接口后返回失败（如偶发 406）**不返还**点数。
-- 同一用户同一长链 24h 内默认去重（防手滑重复扣费），`--force` 可强制重提。
+- 每次提交都是新任务并扣点，重提即重新采集。
 
 ## 红线
 

@@ -22,7 +22,7 @@ const { handleFatal } = require('./src/pay');
 const CAPABILITY = 'xhs_collect';
 const MIN_BATCH = 1;
 const MAX_BATCH = 50;
-const VERSION = '2.0.1';
+const VERSION = '2.1.0';
 const DOWNLOAD_TIMEOUT_MS = 60000; // 导出文件下载超时 (放宽于 API 15s, 防半开连接永久挂起)
 
 // ---------------------------------------------------------------- 参数解析
@@ -71,7 +71,7 @@ function parseArgs(argv) {
   return { cmd, args: positional, opts };
 }
 
-const USAGE = `小红书互动数采集 CLI (点赞/收藏/评论数/分享数)
+const USAGE = `小红书互动数采集 CLI (点赞/收藏/评论数/分享数/正文)
 
 用法: node cli.js <命令> [参数]
 
@@ -83,7 +83,7 @@ const USAGE = `小红书互动数采集 CLI (点赞/收藏/评论数/分享数)
   submit --url <笔记链接> [--url ...] [--file <路径>] [--wait] [--interval 秒] [--timeout 秒]
                                     [--no-comments] [--comment-max N] [--force]
                                     提交采集任务（1~50 条；--file 按行读取, 忽略空行与 # 注释；
-                                    --force 跳过 24h 内容去重强制重提；
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --no-comments/--comment-max 为预留参数, 评论内容暂不支持）
                                     链接必须带 xsec_token 参数（缺 token / xhslink 短链会被拒绝,
                                     请先用转链 skill xhs-convert-url-pro 转换后再提交）
@@ -242,8 +242,8 @@ async function cmdSubmit(opts) {
     if (commentMax !== undefined) payload.comment_max = commentMax;
     return { id: i + 1, payload };
   });
-  // 幂等键按内容派生: 同批内容重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按内容派生 (仅审计留痕: 后端不做去重, 重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = urls.join('\n') + (opts.force ? `\n#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
   process.stderr.write(`提交 ${items.length} 条笔记采集任务（幂等键 ${idempotencyKey}${opts.force ? ', force' : ''}）...\n`);
@@ -422,10 +422,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

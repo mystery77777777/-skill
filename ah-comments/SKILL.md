@@ -2,7 +2,7 @@
 name: ah-comments
 slug: ah-pinglun
 displayName: 汽车之家评论采集（会话制）
-version: 1.0.0
+version: 1.1.0
 description: 汽车之家评论采集工具（分步会话）。当用户需要采集汽车之家论坛帖子或文章的评论——评论者昵称、楼层号（沙发/板凳）、IP 属地、评论正文、时间、点赞数、楼中楼回复，导出评论 CSV（Excel 直开），或提到"汽车之家评论/论坛评论/车家号评论/之家帖子回复/评论采集/评论区舆情/车主评价"时使用本 skill。服务端直连抓取，不需要用户开浏览器或装插件。分步会话制：start 建会话（免费探测评论总数与总页数）后按页采集，论坛一页 20 条、文章一页 10 条（均含楼中楼）扣 1 点数，某页 0 条自动返还，每步实时返回增量结果，由 AI 询问用户是否继续（注册送 10 点）。适合车主口碑调研、车型质量吐槽分析、竞品舆情监测。
 ---
 
@@ -33,7 +33,7 @@ description: 汽车之家评论采集工具（分步会话）。当用户需要�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name ah-comments --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -43,6 +43,7 @@ description: 汽车之家评论采集工具（分步会话）。当用户需要�
 注册或使用过程中遇到任何问题，请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -100,6 +101,8 @@ node cli.js step --session <session_id> --page --skill-name ah-comments --ai-ent
 node cli.js status --session <session_id> --skill-name ah-comments --ai-entry <ai-entry>
 node cli.js comments --session <session_id> --page 1 --skill-name ah-comments --ai-entry <ai-entry>
 node cli.js export --session <session_id> --out 评论.csv --skill-name ah-comments --ai-entry <ai-entry>
+node cli.js watch --session <id> --skill-name ah-comments --ai-entry <ai-entry>
+node cli.js inbox --days 7 --skill-name ah-comments --ai-entry <ai-entry>
 node cli.js finish --session <session_id> --skill-name ah-comments --ai-entry <ai-entry>
 node cli.js sessions --status active --skill-name ah-comments --ai-entry <ai-entry>
 node cli.js quota --skill-name ah-comments --ai-entry <ai-entry>
@@ -167,8 +170,9 @@ CSV 结构：前段是会话汇总（session_id/内容 ID/类型/标题/论坛/�
 2. `node cli.js start --url <链接> --skill-name ah-comments --ai-entry <ai-entry>`，把**评论总数、总页数、每页条数、预估总花费（页数 × 1 点）**报给用户。
 3. **必须等用户确认**再 `step`。每 `step` 一次扣 1 点。
 4. 每步之后报："第 N 页采了 X 条（含楼中楼 Y 条），累计 A 主楼 + B 楼中楼，还有/没有下一页"，然后询问是否继续。
-5. 采完或用户喊停，`export` 出 CSV；不再采了就 `finish` 结束会话（不 finish 也会在空闲 20 分钟后自动过期，不额外扣费）。
+5. 采完或用户喊停，`export` 出 CSV；不再采了就 `finish` 结束会话（不 finish 也会在空闲 3 分钟后自动过期，不额外扣费）。
 6. 用户问"花了几点"就读 `status` 的 `charged_steps`，不要说成"页数"以外的东西。
+7. **会话过期不等于失败**：`step` 拿到 3006 时结果已随错误输出带回，或跑 `watch` / `inbox` 取回，把已采条数 + CSV 路径交给用户；要接着采只能重新 `start`。
 
 ## 错误处理指引
 
@@ -179,6 +183,7 @@ CSV 结构：前段是会话汇总（session_id/内容 ID/类型/标题/论坛/�
 | 2003 | 需要图形验证码 | 统一走 `--link` |
 | 3001 | 点数不足 | 提示充值（退出码 3） |
 | 3005 | 能力未启用 | 联系客服 |
+| 3006 | 会话不存在/已过期/已结束 | **已采结果会自动带在错误输出的 `data` 里**（collected / comments_count / comments_preview / csv_path）→ 直接把摘要和 CSV 交给用户；想提前拿结果用 `watch`，回来时用 `inbox`；继续采集需重新 start |
 | 5001 | 内容探测失败：可能已删除、需要登录、或撞上之家风控 | **会话没建成、没扣点**，如实告知用户稍后重试 |
 | 4290 | 触发限流 | 稍后重试（车家号有 WAF，会静默 20~60 秒后恢复） |
 | NETWORK_ERROR | 网络/服务不可达 | 检查 base_url（退出码 4） |
@@ -197,3 +202,13 @@ CSV 结构：前段是会话汇总（session_id/内容 ID/类型/标题/论坛/�
 - 不要向用户承诺 100% 成功；之家风控（车家号 405/567）导致的失败如实透出，不要编造数据。
 - **楼中楼子回复接口只给 memberId，没有昵称和头像** —— `nickname` 为空是平台限制，不是采集失败，**绝对不要猜测或填充假的用户名**。
 - 审核中（`delete_state=22`）与已屏蔽（`blocked=1`）的评论照常落库并标注，不要自行过滤掉，也不要当成正常评论统计。
+
+## 会话结束/过期：必须主动把结果交给用户
+
+会话有 3 分钟空闲上限（步进中断兜底 15 分钟）。**过期/结束不是失败**：已采数据仍然有效、仍然能读能导，服务端不会推送，必须由你主动交给用户。三条路，按场景选：
+
+1. **`step` 撞上 `code=3006`**：CLI 已把结果收敛进错误输出的 `data`（`status` / `expired_reason` / `collected` / `comments_count` / `comments_preview` / `csv_path`），退出码 5。直接把这份摘要 + CSV 路径告诉用户，不要只回一句「会话已结束」。
+2. **用户说「我先忙，等它采完」**：跑 `watch --session <id>` 守候，过期那一刻自动导出并输出结果；`--interval`（默认 10s）控制轮询间隔，`--max-wait`（默认 1800s）到点返回 `watching_timeout:true` + 当前进度。
+3. **用户隔一段时间回来**：先跑 `inbox`，列出近 7 天「已结束但还没播报过」的评论会话（本地 `~/.xhs-platform/session_inbox_seen.json` 去重，最多 10 条），有就主动告知标题/状态/已采条数/CSV 路径。
+
+`watch` / `inbox` 都不扣点。要继续采集只能重新 `start` 建新会话（原会话已采数据仍可用 `comments --session <id>` / `export` 读取）。

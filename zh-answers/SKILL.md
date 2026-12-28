@@ -2,7 +2,7 @@
 name: zh-huida
 slug: zh-huida
 displayName: 知乎回答列表
-version: 1.0.0
+version: 1.0.1
 description: 知乎回答列表采集工具。当用户给出知乎问题链接（www.zhihu.com/question/<id>），需要批量采集该问题下的回答（作者、正文全文、赞同数、评论数、发布时间），或提到"知乎问题下的回答/这个问题大家怎么答/采集知乎回答/知乎回答批量导出"时使用本 skill。走浏览器插件端采集（需节点已登录知乎）。**1 页 = 1 点数（20 条回答）；按实采条数退差，零结果全额返还（注册送 10 点）。**
 ---
 
@@ -34,7 +34,7 @@ description: 知乎回答列表采集工具。当用户给出知乎问题链接�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name zh-answers --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -43,7 +43,8 @@ description: 知乎回答列表采集工具。当用户给出知乎问题链接�
 
 注册或使用过程中遇到任何问题，请引导用户联系客服：
 
-- **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **客服微信**（扫码添加）：https://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -59,7 +60,7 @@ description: 知乎回答列表采集工具。当用户给出知乎问题链接�
 | `--url` | 知乎问题链接（`www.zhihu.com/question/<id>`），每个任务 **1 个** | — |
 | `--pages` | 采集页数，`1~10`（每页 20 条回答） | `1` |
 | `--wait` | 等待任务跑完再返回（默认超时 300s） | 关 |
-| `--force` | 跳过 24h 内容去重强制重提 | 关 |
+| `--force` | 已失效（后端无去重，重提即新任务） | 关 |
 
 - 该能力**每个任务只采 1 个问题**，多个问题请分多次 `submit`。
 - `--pages 3` 表示最多拉 3 页（预扣 3 点）；终止看接口 `paging.is_end`。
@@ -73,7 +74,7 @@ description: 知乎回答列表采集工具。当用户给出知乎问题链接�
 - **不注册不登录没有任何点数**：10 免费点数在注册成功后发放。
 - 首次使用先 `register --link` 或 `login --link`，成功后 token 自动保存。
 - 配置文件在 `~/.xhs-platform/config.json`（与其它平台 skill 共用账号体系），可用 `XHS_CONFIG_PATH` 覆盖。
-- 后端地址默认 `http://st.aidata366.com`，可用 `config set base-url <url>` 或单次 `--base-url` 覆盖。
+- 后端地址默认 `https://st.aidata366.com`，可用 `config set base-url <url>` 或单次 `--base-url` 覆盖。
 - **⚠️ 安全提示**：默认地址是明文 http，token 会明文传输；`config.json` 含 token，不要泄露、不要提交 git。
 
 ## 输出规约（重要）
@@ -134,7 +135,7 @@ CSV 两段：`# 任务汇总` + `# 知乎回答列表明细`（`question_id/ques
 | 现象 / code | 含义 | 该怎么做 |
 |---|---|---|
 | `1001` / `PARAM_ERROR` | 链接是回答而不是问题、页数超范围 | 换成 `/question/<id>` 形式重提；不会扣费 |
-| 任务 `failed` + `未登录` | 采集节点浏览器没登录知乎 | 让用户登录知乎后 `--force` 重提 |
+| 任务 `failed` + `未登录` | 采集节点浏览器没登录知乎 | 让用户登录知乎后重提（重提即新任务） |
 | 任务 `failed` + `不可用` | 问题不存在 / 已删 / 无权限 | 如实告知用户，**不返还** |
 | 某页 0 条 | 问题没有更多回答 | 正常，零结果全额返还 |
 | `NETWORK_ERROR` | 服务不可达 / 超时 | 检查网络与 `config show` 里的 base_url；必要时 `config set base-url` |

@@ -40,6 +40,10 @@ function exitWithError(err, { usage = '', skillTip = '请改用 --link 扫码/�
       message = '点数不足，请联系管理员充值';
     } else if (err.code === 3003) {
       message = `${err.message}（请检查 task_id 是否正确、是否属于当前账号）`;
+    } else if (err.code === 3007) {
+      // 链接失效: 用户二选一 (自己用转链 skill 转 / 让后端转链重试)
+      message = `${err.message}（二选一：① 先用转链 skill 把链接转成带新 xsec_token 的直链再 start；`
+        + '② 直接 start --url "<原链接>" --auto-convert 由后端转链后重试）';
     } else if (err.code === 2003) {
       message = `${err.message}（终端无法完成图形验证码，${skillTip}）`;
     } else if (err.code === 4290) {
@@ -62,7 +66,14 @@ function sleep(ms) {
 
 const TERMINAL_STATUS = new Set(['done', 'partial_failed', 'failed']);
 
-/** 轮询任务直到终态; 进度走 stderr; 超时抛 BizError('TIMEOUT') 携带最后状态。 */
+/**
+ * 轮询任务直到终态; 进度走 stderr; 超时抛 BizError('TIMEOUT') 携带最后状态。
+ *
+ * ★2026-11-16: 服务端排队上限 30 分钟 (gateway.queue_timeout_seconds=1800) ——
+ * 节点被分步会话独占/满载时任务先排队, 排满 30 分钟才判失败并全额返还点数。
+ * 所以本地等待超时不一定代表任务失败, 文案要说清楚「仍在排队, 点数未结算」,
+ * 并引导用户用 query 继续等。
+ */
 async function pollTask(client, taskId, { intervalSec = 2, timeoutSec = 120 } = {}) {
   const deadline = Date.now() + timeoutSec * 1000;
   for (;;) {
@@ -71,7 +82,9 @@ async function pollTask(client, taskId, { intervalSec = 2, timeoutSec = 120 } = 
     process.stderr.write(
       `[wait] task_id=${taskId} status=${task.status} success=${task.success_count} fail=${task.fail_count}\n`);
     if (Date.now() + intervalSec * 1000 > deadline) {
-      const err = new BizError('TIMEOUT', `轮询超时（${timeoutSec}s），任务仍为 ${task.status} 状态，可稍后执行 query ${taskId} 查询`);
+      const err = new BizError('TIMEOUT',
+        `本地等待超时（${timeoutSec}s），任务未失败：仍为 ${task.status} 状态，服务端在排队或采集中，点数尚未结算。`
+        + `稍后执行 query ${taskId} --wait 可继续等待结果`);
       err.data = task;
       throw err;
     }

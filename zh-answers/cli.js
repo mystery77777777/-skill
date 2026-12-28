@@ -139,7 +139,7 @@ const USAGE = `知乎回答列表 CLI
 计费: 1 页 = 1 点数（每页 20 条）；按实采条数/页数退差，零结果全额返还。
 说明: 采集需要采集节点已登录知乎；未登录会明确报错并全额返还。
 
-全局参数: --token <token>（临时覆盖）  --base-url <url>（默认 http://st.aidata366.com）
+全局参数: --token <token>（临时覆盖）  --base-url <url>（默认 https://st.aidata366.com）
 
 AI 来源参数（所有 API 命令必填）: --skill-name <本Skill名> --ai-entry <AI工具标识>`;
 
@@ -375,8 +375,8 @@ async function cmdSubmit(opts) {
     }
   }
 
-  // 幂等键按参数派生: 同参数重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按参数派生 (仅审计留痕: 后端不做去重, 同键重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemText = idemSource + (opts.force ? `|#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemText).digest('hex').slice(0, 32);
 
@@ -573,10 +573,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

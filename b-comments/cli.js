@@ -10,7 +10,7 @@
  *   2. step --page          采一页主评论 (实测 20 条/页 + 内嵌预览回复) = 扣 1 点
  *      step --expand --root 对指定主评论翻**下一页二级回复** (20 条/页) = 扣 1 点
  *      每步返回增量结果 + has_more_main / 可展开列表, 由 AI 询问用户是否继续
- *   3. finish 主动结束会话 (空闲 20 分钟服务端也会自动过期并释放采集节点)
+ *   3. finish 主动结束会话 (空闲 3 分钟服务端也会自动过期并释放采集节点)
  *
  * 与 ks-comments 的差异: 端点前缀 /b/comments/sessions (不是 /ks/);
  * 主评论用 next_offset 游标翻页 (快手用页码); 展开回复是**按页翻** (快手是一次拿完),
@@ -25,16 +25,26 @@ const { ApiClient, BizError, allowInsecureTls, skillHeaders, warnSkillResponse }
 const { loadConfig, saveConfig, resolveConfig, maskToken, configPaths, DEFAULT_BASE_URL } = require('./src/config');
 const { UsageError, printOk, printFail, exitWithError, parsePositiveNumber } = require('./src/output');
 const { handleFatal } = require('./src/pay');
+const { createSessionResult } = require('./src/session_result');
+
+// 会话结果主动回报 (2026-11-13): 过期/结束后把已采结果交给用户
+const SESSION = createSessionResult({
+  exportPath: '/api/v1/b/comments/sessions',
+  csvPrefix: 'b_comments',
+  label: '评论',
+  methods: { get: 'getBCommentSession', list: 'listBCommentSessions', items: 'listBSessionComments' },
+});
+const { reportEndedSession, cmdWatch, cmdInbox } = SESSION;
 
 const CAPABILITY = 'b_comments';
-const VERSION = '1.0.0';
+const VERSION = '1.1.1';
 const DOWNLOAD_TIMEOUT_MS = 60000; // 导出 CSV 下载超时
 
 // ---------------------------------------------------------------- 参数解析
 
 const VALUE_FLAGS = new Set(['yuan', 'channel', 'session', 'root', 'url', 'page', 'page-size', 'status',
-  'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry']);
-const BOOL_FLAGS = new Set(['help', 'link', 'check', 'version', 'expand']);
+  'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry', 'interval', 'max-wait', 'days']);
+const BOOL_FLAGS = new Set(['help', 'link', 'check', 'version', 'expand', 'no-export']);
 
 function camel(s) {
   return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -94,7 +104,10 @@ const USAGE = `B站视频评论分步采集 CLI (会话制, 按步计费: 每步
                                     分页拉取本会话已累计的评论明细（免费）
   export --session <id> [--out <文件路径>]
                                     下载会话累计结果 CSV（免费）
-  finish --session <id>             主动结束会话（释放采集节点；空闲 20 分钟也会自动过期）
+  watch --session <id> [--interval 10] [--max-wait 1800]
+                                    守候到会话结束/过期，自动整理已采结果并导出 CSV
+  inbox [--days 7] [--no-export]    列出「已结束但还没告诉过用户」的会话结果
+  finish --session <id>             主动结束会话（释放采集节点；空闲 3 分钟也会自动过期）
   sessions [--status active] [--page N]
                                     列出自己的会话
 
@@ -443,15 +456,21 @@ async function main() {
     case 'finish': return cmdFinish(opts);
     case 'sessions': return cmdListSessions(opts);
     case 'export': return cmdExport(opts);
+    case 'watch': return cmdWatch(opts);
+    case 'inbox': return cmdInbox(opts);
     case 'quota': return cmdQuota(opts);
     case 'pay': {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);
@@ -459,4 +478,14 @@ async function main() {
   }
 }
 
-main().catch((e) => handleFatal(e, main, { usage: USAGE }));
+main().catch(async (e) => {
+  // 会话已结束/过期 (3006): 先把已采结果收敛出来交给用户, 不走通用错误处理
+  let opts = {};
+  try { opts = parseArgs(process.argv.slice(2)).opts || {}; } catch { /* 参数不全时忽略 */ }
+  try {
+    if (await reportEndedSession(e, opts)) return;
+  } catch (inner) {
+    process.stderr.write(`[session] 过期结果回报失败: ${inner && inner.message}\n`);
+  }
+  return handleFatal(e, main, { usage: USAGE });
+});

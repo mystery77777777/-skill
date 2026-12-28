@@ -16,7 +16,7 @@ description: B站视频互动数采集工具（社媒指数）。当用户需要
 
 封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用：提交 B站视频链接 → 平台调度内网浏览器节点打开视频页解析 SSR `window.__INITIAL_STATE__` → 拿到该视频的**播放 / 弹幕 / 评论 / 收藏 / 投币 / 分享 / 点赞**七项互动指标（社媒指数）。批量采集，结果直接导出 CSV（BOM 头，Excel 直开不乱码）。
 
-- **能采什么**：公开稿件的七项互动数（`view_count` 播放、`danmaku_count` 弹幕、`comment_count` 评论数、`collect_count` 收藏、`coin_count` 投币、`share_count` 分享、`like_count` 点赞）、标题（`title`）、简介（`description`）、BV 号（`bvid`）、稿件 ID（`aid`）与 UP 主昵称（`author_nickname`）。
+- **能采什么**：公开稿件的七项互动数（`view_count` 播放、`danmaku_count` 弹幕、`comment_count` 评论数、`collect_count` 收藏、`coin_count` 投币、`share_count` 分享、`like_count` 点赞）、标题（`title`）、简介（`description`）、标签（`tags`，逗号分隔）、分区（`category_name`）、合集名（`collection_name`）与合集集数（`collection_episode_count`）、BV 号（`bvid`）、稿件 ID（`aid`）、UP 主昵称（`author_nickname`）、UP 主简介（`author_signature`）、关注数（`author_following_count`）、粉丝数（`author_follower_count`）、投稿数（`author_video_count`）。合集集数与 UP 主关注数、投稿数页面上不显示，仅接口里有。
 - **适用场景**：B站投放结案、稿件数据盘点、活动效果监测、爆款内容分析、UP主稿件分析等。
 - **省心机制**：批量采（单次 1~50 条）、无效链接不扣费、服务侧失败按条自动返还点数（详见「计费规则提示」）、Agent 友好（stdout 纯 JSON + 统一退出码）。
 - **不采集评论正文**。需要评论内容请改用评论采集 skill `b-comments`（会话制，按步计费）。
@@ -35,7 +35,7 @@ description: B站视频互动数采集工具（社媒指数）。当用户需要
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name b-collect --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -45,6 +45,7 @@ description: B站视频互动数采集工具（社媒指数）。当用户需要
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -160,12 +161,12 @@ node cli.js submit --url "https://www.bilibili.com/video/BV1GJ411x7h7" --skill-n
                    --url "https://b23.tv/AbCdEf"
 node cli.js submit --file urls.txt --skill-name b-collect --ai-entry <ai-entry>            # 每行一条视频链接, 忽略空行与 # 注释行
 node cli.js submit --file urls.txt --wait --skill-name b-collect --ai-entry <ai-entry>     # 提交后轮询等待终态（推荐）
-node cli.js submit --url <链接> --force --skill-name b-collect --ai-entry <ai-entry>       # 跳过 24h 内容去重强制重提
+node cli.js submit --url <链接> --force --skill-name b-collect --ai-entry <ai-entry>       # --force 已失效，直接重提即可
 ```
 
 - `--url` 可重复；`--file` 按行读取；二者可混合；总数 1~50 条。
 - **链接要求（客户端预检，不通过拒绝整批提交；服务端还有更严格校验，未通过条目判 invalid 不计费）**：`bilibili.com/video/<BV号>`、`/video/av<数字>` 直链或 `b23.tv` 短链；UP主主页链接请用 `b-profile` skill。
-- 每条自动生成递增 client_id；幂等键按链接内容派生，同批重试不重复扣费；同一用户同一视频 24h 内默认去重（防重复扣费），`--force` 可强制重提。
+- 每条自动生成递增 client_id；幂等键按链接内容派生（仅审计留痕）；每次提交都新建任务并扣点，要拿最新数据直接再提一次。
 
 输出示例（不带 `--wait`）：
 
@@ -192,13 +193,17 @@ node cli.js query <task_id> --wait --interval 3 --timeout 300 --skill-name b-col
 {"ok":true,"data":{"task_id":"t_20261019_08b41751","status":"done","success_count":1,"fail_count":0,
  "items":[{"id":1,"video_url":"https://www.bilibili.com/video/BV1GJ411x7h7","status":"success",
    "result":{"bvid":"BV1GJ411x7h7","aid":"80433022","title":"机油怎么选？一篇讲透",
-             "description":"...","like_count":"12000","comment_count":"156",
+             "description":"...","tags":"机油,保养,用车","category_name":"汽车",
+             "collection_name":"","collection_episode_count":0,
+             "like_count":"12000","comment_count":"156",
              "collect_count":"3200","share_count":"450","view_count":"560000",
-             "danmaku_count":"2300","coin_count":"1800","author_nickname":"老司机说车"}}]}}
+             "danmaku_count":"2300","coin_count":"1800","author_nickname":"老司机说车",
+             "author_signature":"...","author_following_count":"120",
+             "author_follower_count":"560000","author_video_count":"380"}}]}}
 ```
 
 **解读要点（agent 必读）**：
-- 互动数字段为**字符串**；**空串 = 该指标未采集到**（页面未渲染/被拦截），不是 0——向用户解读时注意区分，缺失可稍后重提（24h 去重允许失败重试）。
+- 互动数字段为**字符串**；**空串 = 该指标未采集到**（页面未渲染/被拦截），不是 0——向用户解读时注意区分，缺失可稍后重提（失败项可重提）。
 - 失败条目的 `fail_reason` 会透出具体原因（稿件不可见 / 风控拦截等）。
 
 ### export — 导出 CSV
@@ -235,7 +240,7 @@ node cli.js config show        # token 脱敏显示
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
 | 3002 | 超单次批量上限 | 拆分为 ≤50 条/批重新提交 |
 | 3003 / 3004 | 任务或导出不存在 | 检查 task_id / export_id 是否属于当前账号 |
-| 条目 `invalid` | 链接不合法 / 24h 内重复 | 按 fail_reason 提示；重复提交可 `--force` |
+| 条目 `invalid` | 链接不合法 | 按 fail_reason 提示 |
 | 任务 `partial_failed` | 部分条目失败 | fail_reason 已透出；服务侧/风控原因失败的条目点数已自动返还，可稍后重提 |
 | 4290 | 触发限流 | 稍等后重试（Retry-After） |
 | TIMEOUT | 轮询超时 | 任务未结束，稍后 `query <task_id>` 再查（退出码 5） |
@@ -246,7 +251,7 @@ node cli.js config show        # token 脱敏显示
 - 提交时按**有效视频条数预扣**（1 条 = 1 点数）；无效链接（非官方域名/格式错误）不扣费。
 - **自动返还**：服务侧故障（无在线 B站节点/超时/风控拦截）等未采集到数据的条目，点数按条自动返还（`refunded_quota` 体现），可稍后重提。
 - **不返还**：稿件不可见（已删除/私密/审核中）属业务性失败，不返还。
-- 同一用户同一视频 24h 内默认去重；`--force` 强制重提会正常扣费。
+- 每次提交都是新任务并扣点：同一内容重提（无论带不带 `--force`）都会重新采集、重新计费。
 
 ## 红线
 

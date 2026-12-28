@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * cli.js — 快手视频互动数采集 CLI (能力: ks_collect, 自包含)。
+ * cli.js — 慢手视频互动数采集 CLI (能力: ks_collect, 自包含)。
  *
  * 输出规约 (对齐 xhs-dpt): stdout 只输出 JSON, 提示走 stderr。
  * 退出码: 0 成功 / 1 参数错误 / 2 认证失败 / 3 点数不足 / 4 网络错误 / 5 其它。
@@ -71,7 +71,7 @@ function parseArgs(argv) {
   return { cmd, args: positional, opts };
 }
 
-const USAGE = `快手视频互动数采集 CLI (点赞/评论/收藏/分享/播放数)
+const USAGE = `慢手视频互动数采集 CLI (点赞/评论/收藏/分享/播放数)
 
 用法: node cli.js <命令> [参数]
 
@@ -83,7 +83,7 @@ const USAGE = `快手视频互动数采集 CLI (点赞/评论/收藏/分享/播�
   submit --url <视频链接> [--url ...] [--file <路径>] [--wait] [--interval 秒] [--timeout 秒] [--force]
                                     提交采集任务（1~50 条；--file 按行读取, 忽略空行与 # 注释；
                                     支持 kuaishou.com/short-video/<id> 直链、/f/<串> 分享页与
-                                    v.kuaishou.com 短链（短链由采集节点浏览器打开后自动还原）；--force 跳过 24h 内容去重强制重提）
+                                    v.kuaishou.com 短链（短链由采集节点浏览器打开后自动还原）；--force 已失效（重提即新任务））
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>] [--timeout 秒]
                                     导出任务结果 CSV（保留 7 天；--wait 等待生成, 默认超时 300s）
@@ -171,7 +171,7 @@ function collectUrls(opts) {
       urls.push(s);
     }
   }
-  if (urls.length < MIN_BATCH) throw new UsageError('请通过 --url 或 --file 提供至少 1 条快手视频链接');
+  if (urls.length < MIN_BATCH) throw new UsageError('请通过 --url 或 --file 提供至少 1 条慢手视频链接');
   if (urls.length > MAX_BATCH) throw new UsageError(`超出单次批量上限（${MAX_BATCH} 条），当前 ${urls.length} 条`);
   return urls;
 }
@@ -213,7 +213,7 @@ function validateVideoUrls(urls) {
       problems.push(`第 ${no} 条无法提取视频 ID (需 /short-video/<id> 链接): ${raw}`);
       return;
     }
-    problems.push(`第 ${no} 条不是快手视频链接（域名 ${host}）: ${raw}`);
+    problems.push(`第 ${no} 条不是慢手视频链接（域名 ${host}）: ${raw}`);
   });
   if (problems.length) {
     const msg =
@@ -230,11 +230,11 @@ async function cmdSubmit(opts) {
   const urls = collectUrls(opts);
   validateVideoUrls(urls);
   const items = urls.map((video_url, i) => ({ id: i + 1, payload: { video_url } }));
-  // 幂等键按内容派生: 同批内容重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按内容派生 (仅审计留痕: 后端不做去重, 重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = urls.join('\n') + (opts.force ? `\n#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
-  process.stderr.write(`提交 ${items.length} 条快手视频互动数采集任务（每条 1 点；幂等键 ${idempotencyKey}${opts.force ? ', force' : ''}）...\n`);
+  process.stderr.write(`提交 ${items.length} 条慢手视频互动数采集任务（每条 1 点；幂等键 ${idempotencyKey}${opts.force ? ', force' : ''}）...\n`);
   const client = new ApiClient({ baseUrl: cfg.baseUrl, token: cfg.token });
   const data = await client.submitTask(CAPABILITY, items, idempotencyKey, !!opts.force);
   if (!opts.wait) {
@@ -410,10 +410,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

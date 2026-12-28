@@ -2,7 +2,7 @@
 name: sohu-comments
 slug: sohu-pinglun
 displayName: 搜狐文章评论采集（会话制）
-version: 1.0.0
+version: 1.1.0
 description: 搜狐文章评论采集工具（分步会话）。当用户需要采集某篇搜狐文章（www.sohu.com/a/…）下面的评论——评论者昵称、IP 属地、评论内容、时间、点赞数、盖楼回复，导出评论 CSV（Excel 直开），或提到"搜狐评论/搜狐文章评论/评论采集/评论导出/评论区舆情"时使用本 skill。服务端直连抓取，不需要用户开浏览器或插件。分步会话制：start 建会话（免费探测评论总数与总页数）后按页采集评论，每页 10 条（含盖楼回复）扣 1 点数，每步实时返回增量结果，由 AI 询问用户是否继续（注册送 10 点）。适合评论舆情分析、用户口碑调研、选题参考等场景。
 ---
 
@@ -35,7 +35,7 @@ description: 搜狐文章评论采集工具（分步会话）。当用户需要�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name sohu-comments --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -45,6 +45,7 @@ description: 搜狐文章评论采集工具（分步会话）。当用户需要�
 注册或使用过程中遇到任何问题，请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -175,6 +176,8 @@ node cli.js sessions [--page 1] [--status active] --skill-name sohu-comments --a
 
 ```bash
 node cli.js export --session <session_id> --out 评论.csv --skill-name sohu-comments --ai-entry <ai-entry>
+node cli.js watch --session <id> --skill-name sohu-comments --ai-entry <ai-entry>
+node cli.js inbox --days 7 --skill-name sohu-comments --ai-entry <ai-entry>
 ```
 
 导出该会话累计的全部评论（含盖楼回复与 IP 属地），BOM 头，Excel 直开不乱码。
@@ -187,6 +190,7 @@ node cli.js export --session <session_id> --out 评论.csv --skill-name sohu-com
 4. 重复 3 直到 `no_more` 或用户喊停。**每页开始前先问**。
 5. `node cli.js export --session <sid> --out <文件名>.csv --skill-name sohu-comments --ai-entry <ai-entry>` 交付文件。
 6. 收尾 `node cli.js finish --session <sid> --skill-name sohu-comments --ai-entry <ai-entry>`。
+7. **会话过期不等于失败**：`step` 拿到 3006 时结果已随错误输出带回，或跑 `watch` / `inbox` 取回，把已采条数 + CSV 路径交给用户；要接着采只能重新 `start`。
 
 ## 错误处理指引
 
@@ -196,6 +200,7 @@ node cli.js export --session <session_id> --out 评论.csv --skill-name sohu-com
 | 1002 / 1003 | 未登录 / token 失效 | 走 `register --link` 或 `login --link`（退出码 2） |
 | 2003 | 需要图形验证码 | 统一走 `--link`；仍无法解决拨打 18722121663 |
 | 3001 | 点数不足 | 提示充值，不要重试（退出码 3） |
+| 3006 | 会话不存在/已过期/已结束 | **已采结果会自动带在错误输出的 `data` 里**（collected / comments_count / comments_preview / csv_path）→ 直接把摘要和 CSV 交给用户；想提前拿结果用 `watch`，回来时用 `inbox`；继续采集需重新 start |
 | 3003 | 会话不存在或不属于当前账号 | 检查 session_id；可能已过期，重新 `start` |
 | `no_more: true` | 已采到底 | 本次未扣费，不要再重复 step |
 | 4290 | 触发限流 | 稍后重试 |
@@ -213,3 +218,13 @@ node cli.js export --session <session_id> --out 评论.csv --skill-name sohu-com
 - 仅采集**公开**评论数据；不用于任何违法违规用途。
 - 不要向用户承诺 100% 成功；搜狐接口异常/风控导致的失败如实透出。
 - **每一页扣费前必须先征得用户同意**，不要静默连续 step。
+
+## 会话结束/过期：必须主动把结果交给用户
+
+会话有 3 分钟空闲上限（步进中断兜底 15 分钟）。**过期/结束不是失败**：已采数据仍然有效、仍然能读能导，服务端不会推送，必须由你主动交给用户。三条路，按场景选：
+
+1. **`step` 撞上 `code=3006`**：CLI 已把结果收敛进错误输出的 `data`（`status` / `expired_reason` / `collected` / `comments_count` / `comments_preview` / `csv_path`），退出码 5。直接把这份摘要 + CSV 路径告诉用户，不要只回一句「会话已结束」。
+2. **用户说「我先忙，等它采完」**：跑 `watch --session <id>` 守候，过期那一刻自动导出并输出结果；`--interval`（默认 10s）控制轮询间隔，`--max-wait`（默认 1800s）到点返回 `watching_timeout:true` + 当前进度。
+3. **用户隔一段时间回来**：先跑 `inbox`，列出近 7 天「已结束但还没播报过」的评论会话（本地 `~/.xhs-platform/session_inbox_seen.json` 去重，最多 10 条），有就主动告知标题/状态/已采条数/CSV 路径。
+
+`watch` / `inbox` 都不扣点。要继续采集只能重新 `start` 建新会话（原会话已采数据仍可用 `comments --session <id>` / `export` 读取）。

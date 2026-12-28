@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-/** 小红书热榜 CLI：查询热榜库最新一批热榜数据（非实时抓取）；每次 1 点数。 */
+/** 小红薯热榜 CLI：查询热榜库最新一批热榜数据（非实时抓取）；每次 1 点数。 */
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -40,7 +40,7 @@ function parseArgs(argv) {
   return { cmd: positional.shift() || '', args: positional, opts };
 }
 
-const USAGE = `小红书热榜 CLI（查询热榜库最新一批数据，非实时抓取）
+const USAGE = `小红薯热榜 CLI（查询热榜库最新一批数据，非实时抓取）
 
 用法: node cli.js <命令> [参数]
 
@@ -50,7 +50,7 @@ const USAGE = `小红书热榜 CLI（查询热榜库最新一批数据，非实�
   login --link                        生成登录二维码/链接
   login --check --access-token <串>   完成授权后确认并保存 token
   submit [--wait] [--force]           提交一次热榜采集（每次 1 点数）
-                                      --force 跳过 24h 去重，重新采集最新热榜
+                                      --force 已失效（重提即重新采集最新热榜）
   query <task_id> [--wait]            查询任务状态与完整热榜
   export <task_id> [--wait] [--out <文件路径>]
                                       导出 CSV
@@ -81,8 +81,8 @@ async function cmdSessionLink(cfg, scene) {
   process.stderr.write(
     `请把下面这段${action}引导原样发给用户：\n----\n` +
     (isRegister
-      ? '需要先注册平台账号（注册即送 10 免费点数）。这不是小红书登录，采集热榜不需要小红书账号。请用手机扫码或打开链接注册：\n\n'
-      : '需要登录平台账号。这不是小红书登录，采集热榜不需要小红书账号。请用手机扫码或打开链接：\n\n') +
+      ? '需要先注册平台账号（注册即送 10 免费点数）。这不是小红薯登录，采集热榜不需要小红薯账号。请用手机扫码或打开链接注册：\n\n'
+      : '需要登录平台账号。这不是小红薯登录，采集热榜不需要小红薯账号。请用手机扫码或打开链接：\n\n') +
     `${action}方式（二选一）\n二维码图片：${qrUrl}\n${action}链接：${pageUrl}\n` +
     `access_token（${action}后校验用）：${data.access_token}\n` +
     `扫码/${action}完成后告诉我一声，我会执行校验并保存凭证：\n\n` +
@@ -132,7 +132,7 @@ async function cmdSubmit(opts) {
   const price = await fetchPrice(cfg.baseUrl);
   const idempotencyKey = crypto.createHash('sha256')
     .update('xhs-hot' + (opts.force ? `|${Date.now()}` : '')).digest('hex').slice(0, 32);
-  process.stderr.write(`提交小红书热榜查询：${price} 点数/次，失败全额返还；数据来自热榜库最新一批，非实时抓取
+  process.stderr.write(`提交小红薯热榜查询：${price} 点数/次，失败全额返还；数据来自热榜库最新一批，非实时抓取
 `);
   const client = new ApiClient({ baseUrl: cfg.baseUrl, token: cfg.token });
   const data = await client.submitTask(CAPABILITY, [{ id: 1, payload: {} }], idempotencyKey, !!opts.force);
@@ -258,10 +258,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

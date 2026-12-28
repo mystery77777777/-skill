@@ -7,6 +7,18 @@
  * - HTTP 层失败 (连接拒绝/超时/非信封响应) 抛 NetworkError
  */
 const REQUEST_TIMEOUT_MS = 15000;
+// 会话步进超时 (2026-11-13): 排队改为「不设上限的严格 FIFO」后, 排在别人后面的步骤
+// 可能要等前面会话把节点释放出来才轮到, 客户端不能再按 200s 掐断 (掐断会误报网络错误)。
+// 服务端单步仍有 gateway.session_step_timeout_seconds(420s, 从拿到节点才开始计时) 兜底。
+const STEP_TIMEOUT_MS = 900000;
+// 两段式建会话 (2026-12-01): 建会话只落行 + 把节点探测丢到后台, 请求本身应在 1s 内
+// 返回。以前 90s 的建会话超时与「排队可能几分钟」直接冲突 —— 客户端每次超时都重试
+// start, 6 次重试 = 6 个会话挤在同一条队列里互相拖死, 且首个会话就绪时客户端已放弃。
+// 超时仍留 90s: 老服务端不认识两段式头会退化成同步建会话, 行为要与旧版一致。
+const START_TIMEOUT_MS = 90000;
+const SESSION_PROBING = 'probing';
+
+const { sleep } = require('./output');
 
 let _insecureNoted = false;
 let _httpWarned = false;
@@ -171,6 +183,63 @@ class ApiClient {
     return this.request('POST', '/auth/cli-session/check', { body: { access_token: accessToken } });
   }
 
+  // ---- profile session (xhs_profile 分步会话采集, 2026-10-12) ----
+  // 建会话免费 (仅 URL 解析/短链还原); 每步一页 30 条 = 1 点, no_more 不扣费。
+  createProfileSession(profileUrl) {
+    return this.request('POST', '/profile/sessions', {
+      body: { url: profileUrl }, timeoutMs: 90000,
+    });
+  }
+  getProfileSession(sessionId) {
+    return this.request('GET', `/profile/sessions/${encodeURIComponent(sessionId)}`);
+  }
+  listProfileSessions(page = 1, pageSize = 20, status = '') {
+    const q = `?page=${page}&page_size=${pageSize}` +
+      (status ? `&status=${encodeURIComponent(status)}` : '');
+    return this.request('GET', '/profile/sessions' + q);
+  }
+  stepProfileSession(sessionId) {
+    // 步进 = 滚动主页一页 (服务端调内网节点), 排队期可能长时间无响应, 用统一长超时
+    return this.request('POST', `/profile/sessions/${encodeURIComponent(sessionId)}/step`, {
+      body: {}, timeoutMs: STEP_TIMEOUT_MS,
+    });
+  }
+  finishProfileSession(sessionId) {
+    return this.request('POST', `/profile/sessions/${encodeURIComponent(sessionId)}/finish`);
+  }
+  listProfileSessionNotes(sessionId, page = 1, pageSize = 100) {
+    return this.request('GET',
+      `/profile/sessions/${encodeURIComponent(sessionId)}/notes?page=${page}&page_size=${pageSize}`);
+  }
+
+  // ---- dy danmaku session (dy_danmaku 分步会话采集, 2026-11-13) ----
+  // 明细路径是 /danmakus (不是 /comments), 与评论类不同
+  createDyDanmakuSession(url) {
+    return this.request('POST', '/dy/danmaku/sessions', {
+      body: { url }, timeoutMs: 90000,
+    });
+  }
+  getDyDanmakuSession(sessionId) {
+    return this.request('GET', `/dy/danmaku/sessions/${encodeURIComponent(sessionId)}`);
+  }
+  listDyDanmakuSessions(page = 1, pageSize = 20, status = '') {
+    const q = `?page=${page}&page_size=${pageSize}` +
+      (status ? `&status=${encodeURIComponent(status)}` : '');
+    return this.request('GET', '/dy/danmaku/sessions' + q);
+  }
+  stepDyDanmakuSession(sessionId, type = 'page', rootCid = '') {
+    return this.request('POST', `/dy/danmaku/sessions/${encodeURIComponent(sessionId)}/step`, {
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
+    });
+  }
+  finishDyDanmakuSession(sessionId) {
+    return this.request('POST', `/dy/danmaku/sessions/${encodeURIComponent(sessionId)}/finish`);
+  }
+  listDySessionDanmakus(sessionId, page = 1, pageSize = 100) {
+    return this.request('GET',
+      `/dy/danmaku/sessions/${encodeURIComponent(sessionId)}/danmakus?page=${page}&page_size=${pageSize}`);
+  }
+
   // ---- user ----
   profile() {
     return this.request('GET', '/user/profile');
@@ -209,7 +278,7 @@ class ApiClient {
   stepCommentSession(sessionId, type, rootCommentId = '') {
     // 步进服务端最长执行 ~180s (滚动一页/展开一次 + 节点回传), 放宽超时
     return this.request('POST', `/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_comment_id: rootCommentId }, timeoutMs: 200000,
+      body: { type, root_comment_id: rootCommentId }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishCommentSession(sessionId) {
@@ -222,9 +291,51 @@ class ApiClient {
 
   // ---- dy comments session (dy_comments 分步会话采集, 2026-10-15) ----
   // 与 xhs comments session 平行, 路径前缀 /dy/comments; 步进参数为 root_cid
-  createDyCommentSession(url) {
-    // 建会话内含节点免费 probe 探测 (服务端默认 60s 超时), 放宽超时
-    return this.request('POST', '/dy/comments/sessions', { body: { url }, timeoutMs: 90000 });
+  createDyCommentSession(url, mode = '', { asyncProbe = false } = {}) {
+    // 建会话内含节点免费 probe 探测 (服务端默认 60s 超时), 放宽超时。
+    // mode (2026-11-11): main=只采一级 (默认) / both=一二级同采 / sub=只采二级回复;
+    // 空串不传 = 服务端默认 main (向后兼容老服务端)。
+    // asyncProbe (2026-12-01): 两段式 —— 只落行, 立即返回 status=probing 快照。
+    const body = mode ? { url, mode } : { url };
+    return this.startSession('/dy/comments/sessions', body, { asyncProbe });
+  }
+
+  /**
+   * 两段式建会话第一段 (2026-12-01): 带 X-Session-Async 头。
+   *
+   * 服务端只落会话行 + 把节点探测丢到后台, 立即返回 status='probing' 快照 ——
+   * 「排队等节点」不再塞进一条 HTTP 请求里 (旧实现排队可达 10 分钟, 而客户端只有
+   * 90s 超时, 必然超时重试, 每次重试又新建一条会话把队列越排越长)。
+   * 老服务端不认这个头, 会退化成同步返回, 调用方按返回的 status 判断即可。
+   */
+  startSession(apiPath, body = {}, { asyncProbe = true } = {}) {
+    const headers = asyncProbe ? { 'X-Session-Async': '1' } : {};
+    return this.request('POST', apiPath, { body, timeoutMs: START_TIMEOUT_MS, headers });
+  }
+
+  /**
+   * 两段式建会话第二段: 轮询会话直到离开 probing (active/failed/expired)。
+   *
+   * 每次 GET 都是短请求, 进程被上层工具掐断后重跑 wait 即可续等, 服务端后台探测
+   * 不受影响 (不会因为客户端断开而丢会话)。超时也返回最后一次快照, 由调用方按
+   * status 决定下一步。
+   * @param {(sid: string) => Promise<object>} getFn 会话详情方法
+   * @param {number} maxWaitMs 本地最多等多久 (默认 240s)
+   * @param {(snap: object, waitedSec: number) => void} onTick 每轮回调 (打进度用)
+   */
+  async waitSessionReady(getFn, sessionId, { maxWaitMs = 240000, intervalMs = 5000,
+                                             onTick } = {}) {
+    const started = Date.now();
+    let waited = 0;
+    let snap = await getFn(sessionId);
+    while (snap && snap.status === SESSION_PROBING && waited < maxWaitMs) {
+      if (onTick) onTick(snap, Math.round(waited / 1000), false);
+      await sleep(Math.min(intervalMs, Math.max(0, maxWaitMs - waited)));
+      waited = Date.now() - started;
+      snap = await getFn(sessionId);
+    }
+    if (onTick) onTick(snap, Math.round(waited / 1000), true);
+    return snap;
   }
   getDyCommentSession(sessionId) {
     return this.request('GET', `/dy/comments/sessions/${encodeURIComponent(sessionId)}`);
@@ -237,7 +348,7 @@ class ApiClient {
   stepDyCommentSession(sessionId, type, rootCid = '') {
     // 步进服务端最长执行 ~180s (滚动一页/展开一次 + 节点回传), 放宽超时
     return this.request('POST', `/dy/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_cid: rootCid }, timeoutMs: 200000,
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishDyCommentSession(sessionId) {
@@ -265,7 +376,7 @@ class ApiClient {
   stepKsCommentSession(sessionId, type, rootCid = '') {
     // 步进服务端最长执行 ~180s (滚动一页/展开一次 + 节点回传), 放宽超时
     return this.request('POST', `/ks/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_cid: rootCid }, timeoutMs: 200000,
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishKsCommentSession(sessionId) {
@@ -293,7 +404,7 @@ class ApiClient {
   stepBCommentSession(sessionId, type, rootCid = '') {
     // 步进服务端最长执行 ~180s (翻一页/翻一次回复 + 节点回传), 放宽超时
     return this.request('POST', `/b/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_cid: rootCid }, timeoutMs: 200000,
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishBCommentSession(sessionId) {
@@ -322,7 +433,7 @@ class ApiClient {
   stepWbCommentSession(sessionId, type, rootCid = '') {
     // 步进服务端最长执行 ~180s (翻一页主评论/翻一页回复 + 节点回传), 放宽超时
     return this.request('POST', `/wb/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_cid: rootCid }, timeoutMs: 200000,
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishWbCommentSession(sessionId) {
@@ -411,7 +522,7 @@ class ApiClient {
     // 一步 = 插件导航到内容页 + 取一页主评论 + 补楼中楼(每条最多翻 reply_list),
     // 实测 20~40s; 留足余量到 200s(与 dy 插件端会话一致)
     return this.request('POST', `/dcd/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_cid: rootCid }, timeoutMs: 200000,
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishDcdCommentSession(sessionId) {
@@ -443,7 +554,7 @@ class ApiClient {
     // 一步 = 插件取一页 10 条主楼 + 逐主楼补 child_comment(间隔 0.5~1.2s),
     // 实测 10~30s; 留足余量到 200s(与 dcd 插件端会话一致)
     return this.request('POST', `/zh/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
-      body: { type, root_cid: rootCid }, timeoutMs: 200000,
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
     });
   }
   finishZhCommentSession(sessionId) {
@@ -452,6 +563,66 @@ class ApiClient {
   listZhSessionComments(sessionId, page = 1, pageSize = 100) {
     return this.request('GET',
       `/zh/comments/sessions/${encodeURIComponent(sessionId)}/comments?page=${page}&page_size=${pageSize}`);
+  }
+
+  // ---- yt comments session (yt_comments 分步会话采集, 2026-12-16) ----
+  // 走插件端(sites/youtube.js, 需节点已登录 YouTube 且设为境外专属);
+  // 路径前缀 /yt/comments; 步进参数 root_cid。
+  // ★有 expand/sub 步: page=主评论翻页 / expand=指定楼展开回复 / sub=逐楼自动推进。
+  createYtCommentSession(url) {
+    // 两段式: 只落行立即返回 status=probing, 探测在服务端后台进行 (免费)
+    return this.startSession('/yt/comments/sessions', { url }, { asyncProbe: true });
+  }
+  getYtCommentSession(sessionId) {
+    return this.request('GET', `/yt/comments/sessions/${encodeURIComponent(sessionId)}`);
+  }
+  listYtCommentSessions(page = 1, pageSize = 20, status = '') {
+    const q = `?page=${page}&page_size=${pageSize}` +
+      (status ? `&status=${encodeURIComponent(status)}` : '');
+    return this.request('GET', '/yt/comments/sessions' + q);
+  }
+  stepYtCommentSession(sessionId, type = 'page', rootCid = '') {
+    // 插件端翻页/展开, 排队 + 执行可能较久, 用统一长超时
+    return this.request('POST', `/yt/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
+    });
+  }
+  finishYtCommentSession(sessionId) {
+    return this.request('POST', `/yt/comments/sessions/${encodeURIComponent(sessionId)}/finish`);
+  }
+  listYtSessionComments(sessionId, page = 1, pageSize = 100) {
+    return this.request('GET',
+      `/yt/comments/sessions/${encodeURIComponent(sessionId)}/comments?page=${page}&page_size=${pageSize}`);
+  }
+
+  // ---- tw comments session (tw_comments 分步会话采集, 2026-12-17) ----
+  // 走插件端(sites/twitter.js, 需节点已登录 X/Twitter 且设为境外专属);
+  // 路径前缀 /tw/comments; 步进参数 root_cid。
+  // ★有 expand/sub 步: page=主回复翻页 / expand=指定楼展开子回复 / sub=逐楼自动推进。
+  createTwCommentSession(url) {
+    // 两段式: 只落行立即返回 status=probing, 探测在服务端后台进行 (免费)
+    return this.startSession('/tw/comments/sessions', { url }, { asyncProbe: true });
+  }
+  getTwCommentSession(sessionId) {
+    return this.request('GET', `/tw/comments/sessions/${encodeURIComponent(sessionId)}`);
+  }
+  listTwCommentSessions(page = 1, pageSize = 20, status = '') {
+    const q = `?page=${page}&page_size=${pageSize}` +
+      (status ? `&status=${encodeURIComponent(status)}` : '');
+    return this.request('GET', '/tw/comments/sessions' + q);
+  }
+  stepTwCommentSession(sessionId, type = 'page', rootCid = '') {
+    // 插件端翻页/展开, 排队 + 执行可能较久, 用统一长超时
+    return this.request('POST', `/tw/comments/sessions/${encodeURIComponent(sessionId)}/step`, {
+      body: { type, root_cid: rootCid }, timeoutMs: STEP_TIMEOUT_MS,
+    });
+  }
+  finishTwCommentSession(sessionId) {
+    return this.request('POST', `/tw/comments/sessions/${encodeURIComponent(sessionId)}/finish`);
+  }
+  listTwSessionComments(sessionId, page = 1, pageSize = 100) {
+    return this.request('GET',
+      `/tw/comments/sessions/${encodeURIComponent(sessionId)}/comments?page=${page}&page_size=${pageSize}`);
   }
 }
 

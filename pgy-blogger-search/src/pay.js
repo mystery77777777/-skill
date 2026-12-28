@@ -26,6 +26,9 @@
 const { ApiClient } = require('./client');
 const { resolveConfig } = require('./config');
 const { exitWithError, printFail } = require('./output');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const ESC = '\x1b[';
 const POLL_INTERVAL_MS = 2000;
@@ -55,6 +58,50 @@ function renderQr(matrix) {
     lines.push(line + `${ESC}0m`);
   }
   return lines.join('\n');
+}
+
+/**
+ * 把二维码落成本地图片并返回 data URI, 供 AI 工具在对话里直接渲染给用户扫。
+ * 服务端已下发 qr_image (PNG data URI) 时直接复用; 否则用 qr_matrix 零依赖拼 SVG。
+ * 落盘失败不影响主流程, 返回 null。
+ */
+function saveQrImage(order) {
+  try {
+    if (order.qr_image) {
+      const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(order.qr_image);
+      if (m) {
+        const file = path.join(os.tmpdir(),
+          `xhs-pay-${order.order_no}.${m[1] === 'jpeg' ? 'jpg' : 'png'}`);
+        fs.writeFileSync(file, Buffer.from(m[2], 'base64'));
+        return { file, dataUri: order.qr_image };
+      }
+    }
+    if (Array.isArray(order.qr_matrix) && order.qr_matrix.length) {
+      const n = order.qr_matrix.length;
+      const cell = 8;
+      const border = 2;
+      const size = (n + border * 2) * cell;
+      let rects = '';
+      order.qr_matrix.forEach((row, y) => row.forEach((c, x) => {
+        if (c) {
+          rects += `<rect x="${(x + border) * cell}" y="${(y + border) * cell}"`
+            + ` width="${cell}" height="${cell}"/>`;
+        }
+      }));
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"`
+        + ` viewBox="0 0 ${size} ${size}"><rect width="${size}" height="${size}" fill="#fff"/>`
+        + `<g fill="#000">${rects}</g></svg>`;
+      const file = path.join(os.tmpdir(), `xhs-pay-${order.order_no}.svg`);
+      fs.writeFileSync(file, svg, 'utf8');
+      return {
+        file,
+        dataUri: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+      };
+    }
+  } catch (e) {
+    // 落盘失败不影响主流程
+  }
+  return null;
 }
 
 /** 自己构造客户端: 各 cli 的 client 实例不传进来, 避免 54 个入口逐个改签名。 */
@@ -125,6 +172,7 @@ async function rechargeFlow({ yuan, channel, timeoutSec } = {}) {
 
   const tty = Boolean(process.stderr.isTTY);
   const payUrl = `${cfg.baseUrl}/recharge.html`;
+  let qr = null;
 
   note('');
   note(`点数不足，已自动创建充值单 ${order.order_no}`);
@@ -133,19 +181,19 @@ async function rechargeFlow({ yuan, channel, timeoutSec } = {}) {
     note('');
     process.stderr.write(renderQr(order.qr_matrix) + '\n');
     note('');
-  } else if (Array.isArray(order.qr_matrix) && order.qr_matrix.length) {
-    // 非 TTY 也画, 但用窄字符: agent 把文本转给用户时仍能看个大概
-    note('二维码（如显示为乱码，请用下面的链接）:');
-    for (const row of order.qr_matrix) {
-      note(row.map((c) => (c ? '██' : '  ')).join(''));
+  } else {
+    qr = saveQrImage(order);
+    if (qr) {
+      note(`二维码图片已生成: ${qr.file}`);
+      note('AI 请把二维码图片直接渲染在对话中（Markdown 图片），让用户扫码付款');
+      note('');
     }
-    note('');
   }
   note(`二维码内容: ${order.qr_content}`);
   note(`或电脑打开 ${payUrl} 用手机扫码`);
 
   if (!tty) {
-    return { pending: true, order, payUrl };
+    return { pending: true, order, payUrl, qr };
   }
 
   note('');
@@ -175,9 +223,13 @@ async function handleFatal(err, retryFn, { usage = '', skillTip = '' } = {}) {
   try {
     const res = await rechargeFlow({});
     if (res.pending) {
+      const qrTip = res.qr
+        ? `请把这张二维码图片原样输出到对话中供用户手机扫码付款：![充值二维码](${res.qr.dataUri})`
+          + `（若你的界面无法渲染图片，把本地图片文件交给用户打开：${res.qr.file}，或打开 ${res.payUrl}）`
+        : `请打开 ${res.payUrl} 扫码付款`;
       printFail(3001,
-        `点数不足。已创建充值单 ${res.order.order_no}（${res.order.points} 点），`
-        + `请打开 ${res.payUrl} 或扫上面的码付款，完成后重跑本命令`);
+        `点数不足。已创建充值单 ${res.order.order_no}（${res.order.points} 点）。`
+        + `${qrTip}。付款后点数自动到账，完成后重跑本命令`);
       process.exit(3);
     }
     _autoRetried = true;

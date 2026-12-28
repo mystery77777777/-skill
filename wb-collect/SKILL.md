@@ -16,7 +16,7 @@ description: 微博主帖采集工具。当用户需要采集/查询某条微博
 
 封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用：提交微博主帖链接 → 平台调度内网浏览器节点调用 `/ajax/statuses/show?isGetLongText=true` → 拿到该条微博的**正文、作者、发布时间、转发 / 评论 / 点赞**三项计数。批量采集，结果直接导出 CSV（BOM 头，Excel 直开不乱码）。
 
-- **能采什么**：正文（`title`/`text`，长文直接拿全文，无需点「展开」）、作者昵称与 ID、发布时间（`create_time`）、转发数（`share_count`）、评论数（`comment_count`）、点赞数（`like_count`）、微博 ID（`post_id`）与 bid、原帖链接。
+- **能采什么**：正文（`text`，长文直接拿全文，无需点「展开」；2026-12-10 起 `title` 列已去掉——此前它与正文完全重复）、作者昵称与 ID、发布时间（`create_time`）、转发数（`share_count`）、评论数（`comment_count`）、点赞数（`like_count`）、微博 ID（`post_id`）与 bid、原帖链接；2026-12-10 新增：IP 属地（`ip_location`，2022 年前的老微博没有）、发布来源/设备（`publish_source`）、是否长微博（`is_long_text`）、配图数量（`pic_num`）、话题标签（`topic_tags`，逗号分隔）、视频时长秒（`video_duration`）与播放量（`video_play_count`，仅视频微博）、签到地点（`checkin_location`）；转发微博带 `is_repost` / `reposted_post_id` / `reposted_author_id` / `reposted_author_nickname` / `reposted_text`。
 - **适用场景**：微博投放结案、内容数据盘点、活动效果监测、爆款内容分析、达人微博分析等。
 - **省心机制**：批量采（单次 1~50 条）、无效链接不扣费、服务侧失败按条自动返还点数（详见「计费规则提示」）、Agent 友好（stdout 纯 JSON + 统一退出码）。
 - **不采集评论正文**。需要评论内容请改用评论采集 skill `wb-comments`（会话制，按步计费）。
@@ -35,7 +35,7 @@ description: 微博主帖采集工具。当用户需要采集/查询某条微博
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name wb-collect --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -45,6 +45,7 @@ description: 微博主帖采集工具。当用户需要采集/查询某条微博
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -159,11 +160,11 @@ node cli.js submit --url "https://weibo.com/2153789604/RoCNr3H8I" --skill-name w
                    --url "https://weibo.com/detail/5358690090880816"
 node cli.js submit --file urls.txt --skill-name wb-collect --ai-entry <ai-entry>            # 每行一条微博链接, 忽略空行与 # 注释行
 node cli.js submit --file urls.txt --wait --skill-name wb-collect --ai-entry <ai-entry>     # 提交后轮询等待终态（推荐）
-node cli.js submit --url <链接> --force --skill-name wb-collect --ai-entry <ai-entry>       # 跳过 24h 内容去重强制重提
+node cli.js submit --url <链接> --force --skill-name wb-collect --ai-entry <ai-entry>       # --force 已失效，直接重提即可
 ```
 
 - `--url` 可重复；`--file` 按行读取；二者可混合；总数 1~50 条。
-- 每条自动生成递增 client_id；幂等键按链接内容派生，同批重试不重复扣费；同一用户同一微博 24h 内默认去重（防重复扣费），`--force` 可强制重提。
+- 每条自动生成递增 client_id；幂等键按链接内容派生（仅审计留痕）；每次提交都新建任务并扣点，要拿最新数据直接再提一次。
 
 输出示例（不带 `--wait`）：
 
@@ -190,14 +191,17 @@ node cli.js query <task_id> --wait --interval 3 --timeout 300 --skill-name wb-co
 {"ok":true,"data":{"task_id":"t_20261029_08b4caae","status":"done","success_count":1,"fail_count":0,
  "items":[{"id":1,"video_url":"https://weibo.com/2153789604/RoCNr3H8I","status":"success",
    "result":{"post_id":"5358690090880816","bid":"RoCNr3H8I",
-             "title":"好不容易追回我老婆！竟然劝我离婚！",
+             "text":"好不容易追回我老婆！竟然劝我离婚！",
              "share_count":"94","comment_count":"279","like_count":"3450",
-             "create_time":"2026-10-27 17:53",
+             "create_time":"2026-10-27 17:53","ip_location":"广东","publish_source":"iPhone客户端",
+             "is_long_text":0,"pic_num":0,"topic_tags":"情感,婚姻",
+             "video_duration":0,"video_play_count":"","checkin_location":"",
              "url":"https://weibo.com/2153789604/RoCNr3H8I"}}]}}
 ```
 
 **解读要点（agent 必读）**：
 - 三个计数是**字符串**；**空串 = 该指标未采集到**（页面未渲染/被拦截），不是 0——向用户解读时注意区分。
+- 新增字段：计数类列（`pic_num`、`video_duration`）为 0 表示没有或非视频；`video_play_count` 空串表示非视频微博。
 - `comment_count` 是页面显示的评论总数，与实际可采集到的条数常常不一致（微博接口会过滤），这是正常现象。
 - 失败条目的 `fail_reason` 会透出具体原因（微博不存在/已删除/无权限查看等）。
 
@@ -207,7 +211,7 @@ node cli.js query <task_id> --wait --interval 3 --timeout 300 --skill-name wb-co
 node cli.js export <task_id> --wait --out out.csv --skill-name wb-collect --ai-entry <ai-entry>
 ```
 
-生成两段式 CSV（BOM 头，Excel 直开不乱码）：任务汇总 + 微博主帖明细（正文/三项计数/作者/时间）。适合把结果直接交给用户。
+生成两段式 CSV（BOM 头，Excel 直开不乱码）：任务汇总 + 微博主帖明细（正文/三项计数/作者/时间/IP 属地/来源/话题/视频/签到地点）。适合把结果直接交给用户。
 
 ### config — 配置管理
 
@@ -235,7 +239,7 @@ node cli.js config show        # token 脱敏显示
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
 | 3002 | 超单次批量上限 | 拆分为 ≤50 条/批重新提交 |
 | 3003 / 3004 | 任务或导出不存在 | 检查 task_id / export_id 是否属于当前账号 |
-| 条目 `invalid` | 链接不合法 / 24h 内重复 | 按 fail_reason 提示；重复提交可 `--force` |
+| 条目 `invalid` | 链接不合法 | 按 fail_reason 提示 |
 | 任务 `partial_failed` | 部分条目失败 | fail_reason 已透出；服务侧/风控原因失败的条目点数已自动返还，可稍后重提 |
 | 4290 | 触发限流 | 稍等后重试（Retry-After） |
 | TIMEOUT | 轮询超时 | 任务未结束，稍后 `query <task_id>` 再查（退出码 5） |
@@ -246,7 +250,7 @@ node cli.js config show        # token 脱敏显示
 - 提交时按**有效微博条数预扣**（1 条 = 1 点数）；无效链接（非官方域名/格式错误）不扣费。
 - **自动返还**：服务侧故障（无在线微博节点/超时/风控拦截）等未采集到数据的条目，点数按条自动返还（`refunded_quota` 体现），可稍后重提。
 - **不返还**：微博不存在、已删除或无权限查看属业务性失败，不返还。
-- 同一用户同一微博 24h 内默认去重；`--force` 强制重提会正常扣费。
+- 每次提交都是新任务并扣点：同一内容重提（无论带不带 `--force`）都会重新采集、重新计费。
 
 ## 红线
 

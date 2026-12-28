@@ -1,0 +1,10 @@
+{
+  "name": "dy-caption",
+  "version": "1.0.0",
+  "private": true,
+  "description": "抖音视频口播文案提取 Skill CLI (下载视频抽音轨转文字, 5 分钟 = 1 点数)",
+  "main": "cli.js",
+  "engines": {
+    "node": ">=18"
+  }
+}

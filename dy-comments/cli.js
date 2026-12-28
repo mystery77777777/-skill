@@ -9,10 +9,15 @@
  *   2. step --page          采一页主评论 (约 10-20 条+内嵌预览回复) = 扣 1 点
  *      step --expand --root 对指定主评论点一次展开回复 = 扣 1 点
  *      每步返回增量结果 + has_more_main / 可展开列表, 由 AI 询问用户是否继续
- *   3. finish 主动结束会话 (空闲 20 分钟服务端也会自动过期并释放采集节点)
+ *   3. finish 主动结束会话 (空闲 3 分钟服务端也会自动过期并释放采集节点)
  *
  * 与 xhs-comments 的差异: 端点前缀 /dy/comments/sessions; 展开参数为 root_cid
  * (主评论 cid); 可展开列表字段为 root_cid / sub_count / subs_collected。
+ *
+ * v1.1.0 (2026-11-11): 会话模式 main/both (mode 列, 服务端门禁)。
+ *   默认 mode=main 只采一级评论 —— page 步不再返回可展开列表, expand 步被拒;
+ *   start --with-subs → mode=both = 迁移前行为 (一二级同采)。
+ *   专采二级回复请用 dy-sub-comments skill (mode=sub, 自动逐楼推进)。
  *
  * 输出规约: stdout 只输出 JSON, 提示走 stderr。
  * 退出码: 0 成功 / 1 参数错误 / 2 认证失败 / 3 点数不足 / 4 网络错误 / 5 其它。
@@ -23,16 +28,26 @@ const { ApiClient, BizError, allowInsecureTls, skillHeaders, warnSkillResponse }
 const { loadConfig, saveConfig, resolveConfig, maskToken, configPaths, DEFAULT_BASE_URL } = require('./src/config');
 const { UsageError, printOk, printFail, exitWithError, parsePositiveNumber } = require('./src/output');
 const { handleFatal } = require('./src/pay');
+const { createSessionResult } = require('./src/session_result');
+
+// 会话结果主动回报 (2026-11-13): 过期/结束后把已采结果交给用户
+const SESSION = createSessionResult({
+  exportPath: '/api/v1/dy/comments/sessions',
+  csvPrefix: 'dy_comments',
+  label: '评论',
+  methods: { get: 'getDyCommentSession', list: 'listDyCommentSessions', items: 'listDySessionComments' },
+});
+const { reportEndedSession, cmdWatch, cmdInbox } = SESSION;
 
 const CAPABILITY = 'dy_comments';
-const VERSION = '1.0.0';
+const VERSION = '1.3.0';
 const DOWNLOAD_TIMEOUT_MS = 60000; // 导出 CSV 下载超时
 
 // ---------------------------------------------------------------- 参数解析
 
 const VALUE_FLAGS = new Set(['yuan', 'channel', 'session', 'root', 'url', 'page', 'page-size', 'status',
-  'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry']);
-const BOOL_FLAGS = new Set(['help', 'link', 'check', 'version', 'expand']);
+  'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry', 'interval', 'max-wait', 'days']);
+const BOOL_FLAGS = new Set(['help', 'link', 'check', 'version', 'expand', 'with-subs', 'no-export']);
 
 function camel(s) {
   return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -80,19 +95,31 @@ const USAGE = `抖音视频评论分步采集 CLI (会话制, 按步计费: 每�
 用法: node cli.js <命令> [参数]
 
 采集流程命令:
-  start --url <视频链接>            建立采集会话（免费：节点打开视频探测标题/互动数/评论总数）
+  start --url <视频链接>            建立采集会话（免费：只落会话行，节点探测在后台进行，
+                                    立即返回 status=probing；用 wait 等就绪）
                                     支持 douyin.com/video/<id>、/note/<id> 直链与 v.douyin.com
                                     短链（短链由节点浏览器打开后自动还原）
-                                    返回 session_id、视频文案、评论总数、预估页数
-  step --session <id> --page        采集下一页主评论（约 10-20 条+内嵌预览回复，扣 1 点）
+                                    就绪后返回 session_id、视频文案、评论总数、预估页数
+      --with-subs                   一二级同采：建立会话时加此开关，step 才会返回可展开
+                                    列表、允许 --expand 采二级回复（默认只采一级评论；
+                                    专采二级回复请用 dy-sub-comments skill）
+  step --session <id> --page        采集下一页主评论（约 10-20 条，扣 1 点）
   step --session <id> --expand --root <主评论cid>
-                                    对指定主评论展开一次回复（扣 1 点）
+                                    对指定主评论展开一次回复（扣 1 点；仅 start --with-subs
+                                    建立的会话可用）
   status --session <id>             查询会话状态/累计采集量/点数余额
+  wait --session <id> [--max-wait 240] [--interval 5]
+                                    等会话探测就绪（status=probing → active），就绪后
+                                    输出视频文案/评论总数/预估页数；本地等待超时不算
+                                    失败，再执行一次即可继续等（服务端探测不受影响）
   comments --session <id> [--page N] [--page-size N]
                                     分页拉取本会话已累计的评论明细（免费）
   export --session <id> [--out <文件路径>]
                                     下载会话累计结果 CSV（免费）
-  finish --session <id>             主动结束会话（释放采集节点；空闲 20 分钟也会自动过期）
+  watch --session <id> [--interval 10] [--max-wait 1800]
+                                    守候到会话结束/过期，自动整理已采结果并导出 CSV
+  inbox [--days 7] [--no-export]    列出「已结束但还没告诉过用户」的会话结果
+  finish --session <id>             主动结束会话（释放采集节点；空闲 3 分钟也会自动过期）
   sessions [--status active] [--page N]
                                     列出自己的会话
 
@@ -238,16 +265,78 @@ async function cmdStart(opts) {
   const cfg = resolveConfig(opts);
   requireToken(cfg);
   const client = new ApiClient({ baseUrl: cfg.baseUrl, token: cfg.token });
-  process.stderr.write('建立采集会话（节点探测视频信息，免费）...\n');
-  const data = await client.createDyCommentSession(url);
-  // 引导 AI: 必须把评论数/预估页数报给用户确认后再开始计费步进
+  process.stderr.write('建立采集会话（立即返回，节点探测在后台进行，免费）...\n');
+  const mode = opts.withSubs ? 'both' : 'main';
+  // 两段式 (2026-12-01): 只落行, 立即返回 status=probing, 探测由服务端后台继续
+  const data = await client.createDyCommentSession(url, mode, { asyncProbe: true });
+  if (data.status === 'probing') {
+    process.stderr.write(
+      `会话已创建 session_id=${data.session_id}，节点探测/排队中 (status=probing)。\n` +
+      '探测就绪前不能计费采集。请执行下面命令等它就绪（被中断可重复执行，不影响服务端）:\n' +
+      `  node cli.js wait --session ${data.session_id}\n`);
+    printOk(data);
+    return;
+  }
+  // 老服务端 (不认两段式头) 会同步返回 active: 走原提示
   const total = data.metrics && data.metrics.comment_count;
   process.stderr.write(
-    `会话已建立 session_id=${data.session_id}\n` +
+    `会话已建立 session_id=${data.session_id} (mode=${mode})\n` +
     `视频《${data.title || '(无文案)'}》评论总数: ${total || '未知'}, ` +
     `预估 ${data.estimated_pages == null ? '?' : data.estimated_pages} 页主评论 (每页约 10 条 = 1 点)。\n` +
-    '请把评论数和预估页数告知用户, 确认后再执行 step 开始计费采集；' +
-    '每页采完会返回可展开回复的主评论列表, 由用户决定是否展开 (每次展开 1 点)。\n');
+    '请把评论数和预估页数告知用户, 确认后再执行 step --page 开始计费采集。\n' +
+    (mode === 'both'
+      ? '本会话已开启一二级同采: 每页采完会返回可展开回复的主评论列表, 由用户决定是否展开 (每次展开 1 点)。\n'
+      : '本会话只采一级评论; 如需二级回复, 请改用 dy-sub-comments skill (自动逐楼推进) 或重新 start --with-subs。\n'));
+  printOk(data);
+}
+
+async function cmdWait(opts) {
+  const sessionId = requireSessionId(opts);
+  const cfg = resolveConfig(opts);
+  requireToken(cfg);
+  const client = new ApiClient({ baseUrl: cfg.baseUrl, token: cfg.token });
+  const maxWait = parsePositiveNumber(opts.maxWait === true ? undefined : opts.maxWait,
+    'max-wait', 240);
+  const interval = parsePositiveNumber(opts.interval === true ? undefined : opts.interval,
+    'interval', 5);
+  process.stderr.write(`等待会话就绪: session=${sessionId}（最多 ${maxWait}s）...\n`);
+  const data = await client.waitSessionReady(
+    (sid) => client.getDyCommentSession(sid), sessionId,
+    {
+      maxWaitMs: maxWait * 1000,
+      intervalMs: interval * 1000,
+      onTick: (snap, sec) => {
+        if (snap && snap.status === 'probing') {
+          process.stderr.write(`[wait] ${sec}s status=probing（节点排队/探测中）\n`);
+        }
+      },
+    });
+  if (!data) {
+    printFail('SESSION_NOT_FOUND', '会话不存在或不属于当前账号');
+    process.exit(5);
+  }
+  if (data.status === 'probing') {
+    process.stderr.write(
+      `本地等待 ${maxWait}s 仍未就绪（服务端仍在排队/探测）。稍后再执行一次本命令即可继续等，`
+      + '会话不会因为本次等待结束而失败。\n');
+    printOk({ watching_timeout: true, session_id: sessionId, status: data.status });
+    return;
+  }
+  if (data.status !== 'active') {
+    const reason = data.fail_reason || '会话在探测阶段结束';
+    process.stderr.write(`会话未就绪即结束 (status=${data.status}): ${reason}\n`);
+    printFail(data.status === 'failed' ? 'SESSION_FAILED' : 'SESSION_EXPIRED', reason);
+    process.exit(5);
+  }
+  const total = data.metrics && data.metrics.comment_count;
+  process.stderr.write(
+    `会话已就绪 session_id=${data.session_id} (mode=${data.mode})\n` +
+    `视频《${data.title || '(无文案)'}》评论总数: ${total || '未知'}, ` +
+    `预估 ${data.estimated_pages == null ? '?' : data.estimated_pages} 页主评论 (每页约 10 条 = 1 点)。\n` +
+    '请把评论数和预估页数告知用户, 确认后再执行 step --page 开始计费采集。\n' +
+    (data.mode === 'both'
+      ? '本会话已开启一二级同采: 每页采完会返回可展开回复的主评论列表, 由用户决定是否展开 (每次展开 1 点)。\n'
+      : '本会话只采一级评论; 如需二级回复, 请改用 dy-sub-comments skill (自动逐楼推进) 或重新 start --with-subs。\n'));
   printOk(data);
 }
 
@@ -388,21 +477,28 @@ async function main() {
       if (opts.check) return cmdSessionCheck(resolveConfig(opts), opts, 'login');
       throw new UsageError('login 仅支持 --link / --check (终端登录会被 2003 拒绝)');
     case 'start': return cmdStart(opts);
+    case 'wait': return cmdWait(opts);
     case 'step': return cmdStep(opts);
     case 'status': return cmdStatus(opts);
     case 'comments': return cmdComments(opts);
     case 'finish': return cmdFinish(opts);
     case 'sessions': return cmdListSessions(opts);
     case 'export': return cmdExport(opts);
+    case 'watch': return cmdWatch(opts);
+    case 'inbox': return cmdInbox(opts);
     case 'quota': return cmdQuota(opts);
     case 'pay': {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);
@@ -410,4 +506,14 @@ async function main() {
   }
 }
 
-main().catch((e) => handleFatal(e, main, { usage: USAGE }));
+main().catch(async (e) => {
+  // 会话已结束/过期 (3006): 先把已采结果收敛出来交给用户, 不走通用错误处理
+  let opts = {};
+  try { opts = parseArgs(process.argv.slice(2)).opts || {}; } catch { /* 参数不全时忽略 */ }
+  try {
+    if (await reportEndedSession(e, opts)) return;
+  } catch (inner) {
+    process.stderr.write(`[session] 过期结果回报失败: ${inner && inner.message}\n`);
+  }
+  return handleFatal(e, main, { usage: USAGE });
+});

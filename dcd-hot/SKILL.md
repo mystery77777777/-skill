@@ -39,7 +39,7 @@ description: 懂车帝实时热榜采集工具。当用户需要获取当前懂�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name dcd-hot --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -47,6 +47,7 @@ description: 懂车帝实时热榜采集工具。当用户需要获取当前懂�
 ## 客服支持
 
 - 客服微信（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动联系我们，免费赠送 10 点数；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - 客服电话：**18722121663**
 
 ## 前置条件
@@ -80,12 +81,12 @@ node cli.js config set base-url http://127.0.0.1:8084
 
 ```bash
 node cli.js submit --wait --skill-name dcd-hot --ai-entry <ai-entry>
-node cli.js submit --wait --force --skill-name dcd-hot --ai-entry <ai-entry>   # 24h 内已采过，也要重新获取最新榜单
+node cli.js submit --wait --force --skill-name dcd-hot --ai-entry <ai-entry>   # 同参数已采过，仍要最新榜单
 ```
 
 - 不需要关键词、链接或条数参数。
 - 每次预扣 1 点；`--wait` 默认最多等待 120 秒。
-- 同一空参数任务 24h 内默认去重；需要再次获取最新榜单时使用 `--force`。
+- 每次提交都是新任务并扣点；要拿最新榜单直接再提交一次即可（`--force` 已失效）。
 - 可选 `--interval <秒>`、`--timeout <秒>` 调整轮询。
 
 成功结果示例（数组仅示意一条，实际返回完整热榜）：
@@ -117,7 +118,7 @@ CSV 带 BOM，Excel 可直接打开；包含任务汇总与热榜明细（排名
 ## 典型工作流
 
 1. 用户要求当前懂车帝热榜/热搜时，直接执行 `node cli.js quota --skill-name dcd-hot --ai-entry <ai-entry>` 检查点数。
-2. 执行 `node cli.js submit --wait --skill-name dcd-hot --ai-entry <ai-entry>`；24h 内重复采集最新榜单时加 `--force`。
+2. 执行 `node cli.js submit --wait --skill-name dcd-hot --ai-entry <ai-entry>`；需要最新榜单直接重提。
 3. 解析 stdout JSON，将 `result.hot_list` 按 `rank` 返回给用户。
 4. 用户需要文件时执行 `export <task_id> --wait --out <文件名>.csv`。
 

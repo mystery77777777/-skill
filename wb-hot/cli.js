@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
-/** 微博热榜采集 CLI：服务端直接 HTTP 采集，无需微博登录态；每次 1 点数。 */
+/** 微博热搜采集 CLI：默认热搜服务端直接 HTTP 采集（无需微博登录态）；
+ *  文娱/社会/科技/生活/体育/ACG/同城/我的 子榜走内网插件节点（需登录态节点在线）；
+ *  每次 1 点数。 */
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -10,11 +12,20 @@ const { UsageError, printOk, printFail, exitWithError, pollTask, parsePositiveNu
 const { handleFatal } = require('./src/pay');
 
 const CAPABILITY = 'wb_hot';
-const VERSION = '1.0.0';
+const VERSION = '1.1.1';
 const DEFAULT_PRICE = 1;
 const DOWNLOAD_TIMEOUT_MS = 60000;
-const VALUE_FLAGS = new Set(['yuan', 'channel', 'interval', 'timeout', 'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry']);
+const VALUE_FLAGS = new Set(['yuan', 'channel', 'band', 'interval', 'timeout', 'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry']);
 const BOOL_FLAGS = new Set(['wait', 'help', 'link', 'check', 'force', 'version']);
+
+// 榜单白名单 (与服务端 wb_hot._BANDS 一致, 非法值回落 realtime)
+// 注意: 子榜走插件节点需登录态; mine=「我的」为节点登录账号的个性化榜
+const BAND_WHITELIST = new Set(
+  ['realtime', 'mine', 'entertainment', 'social', 'technology', 'life', 'sport', 'acg', 'city']);
+const BAND_LABELS = {
+  realtime: '热搜', mine: '我的', entertainment: '文娱', social: '社会',
+  technology: '科技', life: '生活', sport: '体育', acg: 'ACG', city: '同城',
+};
 
 function camel(s) { return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase()); }
 
@@ -40,7 +51,7 @@ function parseArgs(argv) {
   return { cmd: positional.shift() || '', args: positional, opts };
 }
 
-const USAGE = `微博热榜采集 CLI（服务端直接 HTTP 采集，无需微博登录态）
+const USAGE = `微博热搜采集 CLI（默认热搜服务端直连，无需微博登录态；子榜走插件节点）
 
 用法: node cli.js <命令> [参数]
 
@@ -49,9 +60,14 @@ const USAGE = `微博热榜采集 CLI（服务端直接 HTTP 采集，无需微�
   register --check --access-token <串> 完成注册后确认并保存 token
   login --link                        生成登录二维码/链接
   login --check --access-token <串>   完成授权后确认并保存 token
-  submit [--wait] [--force]           提交一次热榜采集（每次 1 点数）
-                                      --force 跳过 24h 去重，重新采集最新热榜
-  query <task_id> [--wait]            查询任务状态与完整热榜
+  submit [--band B] [--wait] [--force] 提交一次热搜采集（每次 1 点数）
+                                      --band: realtime=热搜(默认, 服务端直连) mine=我的
+                                             entertainment=文娱 social=社会 technology=科技
+                                             life=生活 sport=体育 acg=ACG city=同城
+                                      子榜(非 realtime)走内网插件节点, 需节点在线且已登录微博;
+                                      mine 为节点登录账号的个性化榜, 结果因账号而异
+                                      --force 已失效（重提即重新采集最新榜单）
+  query <task_id> [--wait]            查询任务状态与完整榜单
   export <task_id> [--wait] [--out <文件路径>]
                                       导出 CSV
   quota                               查询点数与个人信息
@@ -129,16 +145,22 @@ async function waitTask(client, taskId, opts) {
 async function cmdSubmit(opts) {
   const cfg = resolveConfig(opts);
   requireToken(cfg);
+  // band: 白名单外回落 realtime (与服务端一致, 不拒单)
+  const band = BAND_WHITELIST.has(opts.band) ? opts.band : 'realtime';
   const price = await fetchPrice(cfg.baseUrl);
   const idempotencyKey = crypto.createHash('sha256')
-    .update('weibo-hot' + (opts.force ? `|${Date.now()}` : '')).digest('hex').slice(0, 32);
-  process.stderr.write(`提交微博热榜采集：${price} 点数/次，失败全额返还；服务端直接 HTTP 执行，无需微博登录态\n`);
+    .update('weibo-hot|' + band + (opts.force ? `|${Date.now()}` : '')).digest('hex').slice(0, 32);
+  const bandLabel = BAND_LABELS[band] || band;
+  const via = band === 'realtime'
+    ? '服务端直接 HTTP 执行，无需微博登录态'
+    : '子榜走内网插件节点采集（需节点在线且已登录微博），可能耗时 1~2 分钟';
+  process.stderr.write(`提交微博热搜采集：榜单=${bandLabel}，${price} 点数/次，失败全额返还；${via}\n`);
   const client = new ApiClient({ baseUrl: cfg.baseUrl, token: cfg.token });
-  const data = await client.submitTask(CAPABILITY, [{ id: 1, payload: {} }], idempotencyKey, !!opts.force);
+  const data = await client.submitTask(CAPABILITY, [{ id: 1, payload: { band } }], idempotencyKey, !!opts.force);
   if (!opts.wait) { printOk({ ...data, estimated_points: price }); return; }
   const task = await waitTask(client, data.task_id, opts);
   const result = task.items && task.items[0] && task.items[0].result;
-  process.stderr.write(`任务完成: status=${task.status}，采集 ${(result && result.collected_count) || 0} 条热榜\n`);
+  process.stderr.write(`任务完成: status=${task.status}，采集 ${(result && result.collected_count) || 0} 条榜单\n`);
   printOk(task);
 }
 
@@ -257,10 +279,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

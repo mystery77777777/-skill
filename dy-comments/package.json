@@ -1,8 +1,8 @@
 {
   "name": "dy-comments",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "private": true,
-  "description": "抖音视频评论分步采集 Skill CLI (会话制, 每步一页主评论或一次回复展开 = 1 点数)",
+  "description": "抖音视频评论分步采集 Skill CLI (会话制, 默认只采一级评论, --with-subs 一二级同采, 每步 1 点数)",
   "main": "cli.js",
   "engines": {
     "node": ">=18"

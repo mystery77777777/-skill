@@ -2,7 +2,7 @@
 name: dcd-comments
 slug: dcd-pinglun
 displayName: 懂车帝评论采集（会话制）
-version: 1.0.0
+version: 1.1.0
 description: 懂车帝评论采集工具（分步会话）。当用户需要采集懂车帝资讯文章、视频或车友圈的评论——评论者昵称/ID、评论正文、所在地区、时间、点赞数、点踩数、该楼回复数、楼中楼回复、是否置顶，导出评论 CSV（Excel 直开），或提到"懂车帝评论/懂车帝车友圈评论/视频评论/评论区舆情/车主评价/这篇帖子大家在说什么"时使用本 skill。走浏览器插件端采集（内容页强制登录）。分步会话制：start 建会话（免费探测标题、作者与评论总数）后按页采集，每页 20 条主评论、楼中楼随页一并给全，扣 1 点数；某页 0 条自动返还；每步实时返回增量结果，由 AI 询问用户是否继续（注册送 10 点）。适合车主口碑调研、车型质量吐槽分析、竞品舆情监测。
 ---
 
@@ -35,7 +35,7 @@ description: 懂车帝评论采集工具（分步会话）。当用户需要采�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name dcd-comments --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -45,6 +45,7 @@ description: 懂车帝评论采集工具（分步会话）。当用户需要采�
 注册或使用过程中遇到任何问题，请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -66,11 +67,11 @@ repeat step ...
   ↓
 comments --session <id>      免费：拉本会话已累计的评论明细（分页查看）
 export --session <id>        免费：导出累计评论 CSV
-finish --session <id>        主动结束（空闲 20 分钟也会自动过期，不额外扣费）
+finish --session <id>        主动结束（空闲 3 分钟也会自动过期，不额外扣费）
 ```
 
 - 一个会话只对应**一篇内容**。要多篇请分别 `start`，不要在一个会话里换链接。
-- 会话空闲 **20 分钟**自动过期，过期后不能再 `step`，已采到的评论仍在（可继续 `comments`/`export`）。
+- 会话空闲 **3 分钟**自动过期，过期后不能再 `step`，已采到的评论仍在（可继续 `comments`/`export`）。
 - 每步返回：`page_no`、本页 `comments` 数组（含 `sub_comments`）、`mains_collected`、`subs_collected`、`has_more_main`、`next_offset`、`refunded_this_step`。
 - 某页一条主评论都没采到 → 本页 1 点**自动返还**（`refunded_this_step=true`），`no_more` 为真时也表示已到底。
 
@@ -127,6 +128,8 @@ node cli.js step --session <session_id> --page --skill-name dcd-comments --ai-en
 node cli.js status --session <session_id> --skill-name dcd-comments --ai-entry <ai-entry>
 node cli.js comments --session <session_id> --page 1 --page-size 100 --skill-name dcd-comments --ai-entry <ai-entry>
 node cli.js export --session <session_id> --out 评论.csv --skill-name dcd-comments --ai-entry <ai-entry>
+node cli.js watch --session <id> --skill-name dcd-comments --ai-entry <ai-entry>
+node cli.js inbox --days 7 --skill-name dcd-comments --ai-entry <ai-entry>
 node cli.js finish --session <session_id> --skill-name dcd-comments --ai-entry <ai-entry>
 node cli.js sessions --status active --skill-name dcd-comments --ai-entry <ai-entry>
 
@@ -173,6 +176,7 @@ BOM 头，Excel 直开不乱码。**挂接关系**：主楼 `parent_id = '0'`；
 4. **每步之后看 `has_more_main`**：为真就问"还有下一页，继续吗（再扣 1 点）"；为假就说已采完。**不要自己按评论总数除 20 算页数**，那个数不可信。
 5. 采完或用户喊停：`node cli.js export --session <id> --out <文件名>.csv --skill-name dcd-comments --ai-entry <ai-entry>`，再 `finish`。
 6. 中途用户想先看看已采的：`node cli.js comments --session <id> --skill-name dcd-comments --ai-entry <ai-entry>`（免费）。
+7. **会话过期不等于失败**：`step` 拿到 3006 时结果已随错误输出带回，或跑 `watch` / `inbox` 取回，把已采条数 + CSV 路径交给用户；要接着采只能重新 `start`。
 
 ## 错误处理指引
 
@@ -183,7 +187,7 @@ BOM 头，Excel 直开不乱码。**挂接关系**：主楼 `parent_id = '0'`；
 | 2003 | 需要图形验证码 | 统一走 `--link` |
 | 3001 | 点数不足 | 提示充值（退出码 3） |
 | 3005 | 能力未启用 | 联系客服 |
-| 3006 | 会话不存在 / 已结束 / 已过期 | 会话空闲 20 分钟自动过期，重新 `start`（已采评论仍可 export） |
+| 3006 | 会话不存在 / 已结束 / 已过期 | 会话空闲 3 分钟自动过期。**已采结果会自动带在错误输出的 `data` 里**（collected / comments_count / comments_preview / csv_path）→ 直接把摘要和 CSV 交给用户；想提前拿结果用 `watch`，回来时用 `inbox`；继续采集重新 `start` |
 | 节点报 `login_required` | **采集节点浏览器未登录懂车帝** | 让用户登录懂车帝并重载插件，重新 `start`；本步点数已返还 |
 | `fail_kind=unavailable` | 内容不存在/已删除/无权限 | **不返还**，如实告知用户 |
 | `fail_kind=service` | 服务侧抓取异常（反爬拦截、页面结构变化） | **全额返还**，建议稍后重试 |
@@ -206,3 +210,13 @@ BOM 头，Excel 直开不乱码。**挂接关系**：主楼 `parent_id = '0'`；
 - 不要向用户承诺 100% 成功；反爬拦截导致的失败如实透出，不要编造评论。
 - 评论正文按页面原文落库，不要"润色"、不要补写、不要改写错别字。
 - 不要把楼中楼重复算成主楼（`parent_id='0'` 才是主楼），报数时分开说"主楼 X 条 / 楼中楼 Y 条"。
+
+## 会话结束/过期：必须主动把结果交给用户
+
+会话有 3 分钟空闲上限（步进中断兜底 15 分钟）。**过期/结束不是失败**：已采数据仍然有效、仍然能读能导，服务端不会推送，必须由你主动交给用户。三条路，按场景选：
+
+1. **`step` 撞上 `code=3006`**：CLI 已把结果收敛进错误输出的 `data`（`status` / `expired_reason` / `collected` / `comments_count` / `comments_preview` / `csv_path`），退出码 5。直接把这份摘要 + CSV 路径告诉用户，不要只回一句「会话已结束」。
+2. **用户说「我先忙，等它采完」**：跑 `watch --session <id>` 守候，过期那一刻自动导出并输出结果；`--interval`（默认 10s）控制轮询间隔，`--max-wait`（默认 1800s）到点返回 `watching_timeout:true` + 当前进度。
+3. **用户隔一段时间回来**：先跑 `inbox`，列出近 7 天「已结束但还没播报过」的评论会话（本地 `~/.xhs-platform/session_inbox_seen.json` 去重，最多 10 条），有就主动告知标题/状态/已采条数/CSV 路径。
+
+`watch` / `inbox` 都不扣点。要继续采集只能重新 `start` 建新会话（原会话已采数据仍可用 `comments --session <id>` / `export` 读取）。

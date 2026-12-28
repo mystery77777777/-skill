@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * cli.js — 快手用户主页视频采集 CLI (能力: ks_profile, 自包含)。
+ * cli.js — 慢手用户主页视频采集 CLI (能力: ks_profile, 自包含)。
  *
- * 输入快手用户主页链接 → 平台调度内网浏览器节点拟人滚动主页
+ * 输入慢手用户主页链接 → 平台调度内网浏览器节点拟人滚动主页
  * (滚动 .wb-content 容器, pcursor 翻页), 拦截官方
  * /rest/v/profile/feed 接口响应采集视频列表
  * (文案/互动数/封面/发布时间/视频链接)。
@@ -78,7 +78,7 @@ function parseArgs(argv) {
   return { cmd, args: positional, opts };
 }
 
-const USAGE = `快手用户主页视频采集 CLI (主页链接, 采集其视频作品列表)
+const USAGE = `慢手用户主页视频采集 CLI (主页链接, 采集其视频作品列表)
 
 用法: node cli.js <命令> [参数]
 
@@ -92,7 +92,7 @@ const USAGE = `快手用户主页视频采集 CLI (主页链接, 采集其视频
                                     提交主页采集任务（每任务 1 个用户, 1~10 页, 每页约 20 条；
                                     主页链接支持 kuaishou.com/profile/<user_id> 直链与
                                     v.kuaishou.com 短链（短链由采集节点浏览器打开后自动还原）；
-                                    --force 跳过 24h 内容去重强制重提；
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --wait 等待结果, 默认超时 600s）
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>]
@@ -190,7 +190,7 @@ async function fetchPrice(baseUrl) {
  */
 function validateProfileUrl(url) {
   const u = String(url || '').trim();
-  if (!u) throw new UsageError('需要 --url <快手用户主页链接>（kuaishou.com/profile/<user_id> 或 v.kuaishou.com 短链）');
+  if (!u) throw new UsageError('需要 --url <慢手用户主页链接>（kuaishou.com/profile/<user_id> 或 v.kuaishou.com 短链）');
   if (u.length > 2048) throw new UsageError('链接过长（上限 2048 字符）');
   let p;
   try {
@@ -209,7 +209,7 @@ function validateProfileUrl(url) {
     }
     throw new UsageError('无法提取用户 ID（需 kuaishou.com/profile/<user_id> 主页链接）');
   }
-  throw new UsageError(`不是快手主页链接（域名 ${host}）`);
+  throw new UsageError(`不是慢手主页链接（域名 ${host}）`);
 }
 
 // ---------------------------------------------------------------- 整单模式
@@ -231,13 +231,13 @@ async function cmdCollect(opts) {
   const estimatedPoints = pages * price;
 
   const items = [{ id: 1, payload: { profile_url: profileUrl, pages } }];
-  // 幂等键按参数派生: 同参数重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按参数派生 (仅审计留痕: 后端不做去重, 同键重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = `${profileUrl}|${pages}` + (opts.force ? `|#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
 
   process.stderr.write(
-    `提交快手主页采集任务: url="${profileUrl}" 页数=${pages} (约 ${pages * BILL_UNIT} 条)\n` +
+    `提交慢手主页采集任务: url="${profileUrl}" 页数=${pages} (约 ${pages * BILL_UNIT} 条)\n` +
     `计费: 预扣 ${pages}×${price}=${estimatedPoints} 点 (每页约 ${BILL_UNIT} 条=${price} 点), ` +
     `按实采量结算退差, 零结果/失败/主页不可见全额返还 (幂等键 ${idempotencyKey}${opts.force ? ', force' : ''})...\n`);
 
@@ -253,7 +253,7 @@ async function cmdCollect(opts) {
   process.stderr.write(`任务已创建 task_id=${data.task_id}，等待节点采集（每页约 5-10 秒）...\n`);
   const task = await pollTask(client, data.task_id, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   process.stderr.write(
     `任务完成: status=${task.status}，实采 ${(task.items && task.items[0] && task.items[0].result
@@ -274,7 +274,7 @@ async function cmdQuery(args, opts) {
   }
   const task = await pollTask(client, taskId, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   printOk(task);
 }
@@ -291,7 +291,7 @@ async function cmdExport(args, opts) {
     process.stderr.write(`等待任务 ${taskId} 完成...\n`);
     await pollTask(client, taskId, {
       intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
     });
   }
 
@@ -436,10 +436,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

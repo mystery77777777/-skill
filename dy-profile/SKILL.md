@@ -2,8 +2,8 @@
 name: dy-profile
 slug: dy-user-profile
 displayName: 抖音用户主页采集
-version: 1.0.0
-description: 抖音用户主页视频采集工具。当用户提供抖音博主主页链接，需要采集该博主发布的视频作品列表——视频文案、点赞/评论/收藏/分享/播放数、作者昵称、发布时间、封面图、视频链接，导出结果 CSV（Excel 直开），或提到"抖音主页/博主作品/达人视频列表/抖音账号视频采集"时使用本 skill。适合达人筛选、博主内容盘点、竞品账号监测、KOL 背调等场景。支持 douyin.com/user/<sec_uid> 直链与 v.douyin.com 短链。**一页（约 20 条）= 1 点数；预扣按页数、结算按实采量退差；零结果或失败全额返还（注册送 10 点）。**
+version: 1.1.0
+description: 抖音用户主页视频采集工具。当用户提供抖音博主主页链接，需要采集该博主发布的视频作品列表——视频文案、点赞/评论/收藏/分享/播放数、作者昵称、发布时间、封面图、视频链接，导出结果 CSV（Excel 直开），或提到"抖音主页/博主作品/达人视频列表/抖音账号视频采集"时使用本 skill。适合达人筛选、博主内容盘点、竞品账号监测、KOL 背调等场景。支持 douyin.com/user/<sec_uid> 直链与 v.douyin.com 短链；用户只有博主的某条视频链接也可以直接提交，自动识别作者并转到其主页采集。**一页（约 20 条）= 1 点数；预扣按页数、结算按实采量退差；零结果或失败全额返还（注册送 10 点）。**
 ---
 
 # 抖音用户主页视频采集 Skill（dy-profile）
@@ -14,12 +14,13 @@ description: 抖音用户主页视频采集工具。当用户提供抖音博主�
 
 示例：`node cli.js quota --skill-name dy-profile --ai-entry claude-code`。
 
-封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用。输入**抖音用户主页链接 + 页数**，平台调度内网浏览器节点以真人滚动方式打开博主主页，拦截官方作品接口（`/aweme/v1/web/aweme/post/`，max_cursor 翻页）采集该用户的视频列表。
+封装「小红书能力平台」（FastAPI，`/api/v1`）的 CLI，供 AI agent 调用。输入**抖音用户主页链接（或该作者的某条视频链接）+ 页数**，平台调度内网浏览器节点以真人滚动方式打开博主主页，拦截官方作品接口（`/aweme/v1/web/aweme/post/`，max_cursor 翻页）采集该用户的视频列表。提交的是视频链接时，节点先打开视频页识别作者，再转到作者主页采集，计费不变。
 
-- **能采什么**：主页作品列表的视频明细（`title` 视频文案、`digg_count` 点赞、`comment_count` 评论数、`collect_count` 收藏、`share_count` 分享数、`play_count` 播放量、`author_nickname` 作者昵称、`topics` 话题、`create_time` 发布时间、`duration_ms` 时长、`cover_url` 封面图、`url` 视频链接），以及博主 `sec_uid` / `blogger_nickname`。
+- **能采什么**：主页作品列表的视频明细（`title` 视频文案、`digg_count` 点赞、`comment_count` 评论数、`collect_count` 收藏、`share_count` 分享数、`play_count` 播放量、`author_nickname` 作者昵称、`topics` 话题、`create_time` 发布时间、`duration_ms` 时长、`cover_url` 封面图、`url` 视频链接），以及博主 `sec_uid` / `blogger_nickname`。2026-12-10 补采：每条视频带 `item_title` 视频标题、`is_top` 是否置顶（0/1）；结果顶层带博主资料 `blogger_unique_id` 抖音号、`blogger_signature` 简介、`blogger_ip_location` IP 属地、`blogger_country` 国家或地区、`blogger_following_count` 关注数、`blogger_follower_count` 粉丝数、`blogger_total_favorited` 获赞数、`blogger_aweme_count` 作品数（主页未显示的项为空串）。
 - **适用场景**：达人筛选、博主内容盘点、竞品账号监测、KOL 背调、账号作品全量导出。
 - **采集方式**：内网浏览器节点拟人滚动主页 + 拦截官方接口；每页约 18-20 条。
 - **限制**：单任务 1 个博主、1~10 页（约 20 条/页）；`v.douyin.com` 短链由节点浏览器打开后自动还原。
+- **视频链接转主页（v1.1.0）**：用户只有博主的某条视频链接（`/video/<id>`、`/note/<id>`、`/jingxuan?modal_id=<id>`、iesdouyin 分享页、视频短链）时可直接提交，系统自动识别作者并转到其主页采集；视频已删除/不可见则无法识别作者，点数全额返还。
 - 采集由**平台调度内网浏览器节点**完成（节点登录态在浏览器端人工维护，平台不持有账号）。
 - 客户端是零依赖 CLI（Node ≥ 18，无需 `npm install`），全部采集逻辑在后端完成。
 
@@ -36,7 +37,7 @@ description: 抖音用户主页视频采集工具。当用户提供抖音博主�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name dy-profile --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -46,6 +47,7 @@ description: 抖音用户主页视频采集工具。当用户提供抖音博主�
 注册或使用过程中遇到任何问题（注册失败、点数充值、采集结果异常、批量采购等），请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -70,7 +72,7 @@ description: 抖音用户主页视频采集工具。当用户提供抖音博主�
 4. **如实汇报结算**：结果里的 `collected_count`（实采条数）、`settle_charged`（实收点数）、`refunded_diff`（退还差值）必须如实告知用户。
 5. **需要文件时导出**：`node cli.js export <task_id> --wait --out 主页视频.csv --skill-name dy-profile --ai-entry <ai-entry>`，把 CSV 路径交给用户。
 
-**链接说明**：支持 `douyin.com/user/<sec_uid>` 直链与 `v.douyin.com` 短链（短链直接提交，节点浏览器打开后自动还原）；**视频链接不要提交本 skill**（单篇互动数请用 dy-collect，评论请用 dy-comments）。
+**链接说明**：支持 `douyin.com/user/<sec_uid>` 直链与 `v.douyin.com` 短链（短链直接提交，节点浏览器打开后自动还原）；**也支持该作者的视频链接**（`/video/<id>`、`/note/<id>`、iesdouyin 分享页、视频短链）：用户想采博主主页却只给了某条视频链接时，直接提交本 skill，系统自动识别作者并转到主页。只有用户明确要「单篇视频的互动数据」或「视频评论」时才改用 dy-collect / dy-comments。
 
 ## 前置条件
 
@@ -100,7 +102,7 @@ node cli.js version
 ```
 
 ```json
-{"ok":true,"data":{"name":"dy-profile","version":"1.0.0","capability":"dy_profile"}}
+{"ok":true,"data":{"name":"dy-profile","version":"1.1.0","capability":"dy_profile"}}
 ```
 
 ### register — 注册（注册即送 10 点数）
@@ -154,13 +156,14 @@ node cli.js quota --skill-name dy-profile --ai-entry <ai-entry>
 ```bash
 node cli.js collect --url "https://www.douyin.com/user/MS4wLjABAAAA..." --pages 3 --wait --skill-name dy-profile --ai-entry <ai-entry>
 node cli.js collect --url "https://v.douyin.com/iAbCdEf/" --pages 1 --skill-name dy-profile --ai-entry <ai-entry>     # 短链直接提交
+node cli.js collect --url "https://www.douyin.com/video/7312xxxxxxxxxxxxxx" --pages 2 --wait --skill-name dy-profile --ai-entry <ai-entry>   # 只有视频链接: 自动识别作者转主页
 node cli.js collect --url <主页链接> --pages 5 --wait --timeout 600 --force --skill-name dy-profile --ai-entry <ai-entry>
 ```
 
-- `--url`：抖音用户主页链接（`douyin.com/user/<sec_uid>` 或 `v.douyin.com` 短链；不支持 `self` 主页）。
+- `--url`：抖音用户主页链接（`douyin.com/user/<sec_uid>` 或 `v.douyin.com` 短链；不支持 `self` 主页）；或该作者的视频链接（`douyin.com/video/<id>`、`/note/<id>`、`/jingxuan?modal_id=<id>`、`www.iesdouyin.com/share/video/<id>`、视频短链）。
 - `--pages`：采集页数 1~10（默认 1，每页约 20 条）。
 - `--wait`：等待任务终态再返回（推荐）；`--timeout` 轮询超时（默认 600s）；`--interval` 轮询间隔（默认 5s）。
-- `--force`：跳过 24h 相同内容去重强制重提（幂等键混入时间戳）。
+- `--force`：已失效（后端无去重，重提即新任务）；保留仅为兼容旧命令行，可省略。
 
 `--wait` 完成后的输出示例：
 
@@ -170,8 +173,12 @@ node cli.js collect --url <主页链接> --pages 5 --wait --timeout 600 --force 
  "items":[{"id":"1","payload":{"profile_url":"https://www.douyin.com/user/MS4w...","pages":3},
    "result":{"profile_url":"https://www.douyin.com/user/MS4w...","sec_uid":"MS4wLjABAAAA...",
              "blogger_nickname":"老司机说车","requested_pages":3,"collected_count":52,
-             "settle_charged":15,"refunded_diff":0,
-             "videos":[{"aweme_id":"7312...","title":"机油怎么选？一篇讲透","media_type":"4",
+             "blogger_unique_id":"laoche","blogger_signature":"二十年修车经验","blogger_ip_location":"山东",
+             "blogger_country":"中国","blogger_following_count":"36","blogger_follower_count":"358000",
+             "blogger_total_favorited":"5120000","blogger_aweme_count":"312",
+             "settle_charged":15,"refunded_diff":0,"source_url":"",
+             "videos":[{"aweme_id":"7312...","title":"机油怎么选？一篇讲透","item_title":"机油怎么选？一篇讲透",
+                        "is_top":1,"media_type":"4",
                         "digg_count":"1.2万","comment_count":"156","collect_count":"890",
                         "share_count":"45","play_count":"56万","create_time":"03-15",
                         "cover_url":"https://p3-pc.douyinpic.com/...",
@@ -180,6 +187,8 @@ node cli.js collect --url <主页链接> --pages 5 --wait --timeout 600 --force 
 ```
 
 **拿到结果后必须把 `collected_count` / `settle_charged` / `refunded_diff` 如实汇报给用户（见「交互协议」）。**
+
+提交视频链接时，结果里 `profile_url` 是识别出的作者主页直链，`source_url` 是用户原始输入的视频链接；汇报时把作者昵称和主页地址一并告诉用户，便于其确认是不是要采的博主。
 
 ### query — 查询任务状态与结果
 
@@ -212,8 +221,8 @@ node cli.js config show        # token 脱敏显示
 ## 典型工作流（agent 照此执行）
 
 1. 用户说「帮我采集这个抖音博主的作品」→ `node cli.js quota --skill-name dy-profile --ai-entry <ai-entry>` 确认余额。
-2. 和用户确认主页链接、页数；算出预估点数 `页数`；**明确告知计费规则并等确认**。
-3. `node cli.js collect --url <主页链接> --pages <N> --wait --timeout 600 --skill-name dy-profile --ai-entry <ai-entry>`（不重试）。
+2. 和用户确认主页链接（或视频链接，告知会自动转到作者主页）、页数；算出预估点数 `页数`；**明确告知计费规则并等确认**。
+3. `node cli.js collect --url <主页链接或视频链接> --pages <N> --wait --timeout 600 --skill-name dy-profile --ai-entry <ai-entry>`（不重试）。
 4. 如实汇报：实采条数、实收点数、退差点数；简要展示视频列表（文案/互动数/发布时间）。
 5. 用户要文件 → `node cli.js export <task_id> --wait --out <文件>.csv --skill-name dy-profile --ai-entry <ai-entry>`，交付路径。
 6. 用户要继续分析 → 可基于视频链接用 dy-collect 补单篇完整互动数或 dy-comments 采评论。
@@ -222,13 +231,13 @@ node cli.js config show        # token 脱敏显示
 
 | code | 含义 | agent 下一步 |
 |---|---|---|
-| 1001 | 参数错误 / 链接无效 | 检查主页链接形态（`/user/<sec_uid>` 或 v.douyin.com 短链）；视频链接引导用 dy-collect（退出码 1） |
+| 1001 | 参数错误 / 链接无效 | 检查链接形态（`/user/<sec_uid>`、`/video/<id>` 等视频链接或 v.douyin.com 短链）；非抖音域名或缺少 ID 会在此被拒（退出码 1） |
 | 1002 / 1003 | 未登录 / token 失效 | 未注册走 `register --link`（送 10 点数），已有账号走 `login --link`；完成后 `--check`（退出码 2） |
 | LOGIN_PENDING / LOGIN_EXPIRED | 用户未完成 / 会话过期 | 提醒用户完成扫码后重试 `--check`，或重新 `--link`（退出码 2） |
 | 2003 | 需要图形验证码 | 终端无法完成，统一走 `--link`；仍无法解决拨打客服电话 18722121663 |
 | 3001 | 点数不足 | 提示用户拨打客服电话 18722121663 充值，不要重试（退出码 3） |
 | TIMEOUT | 等待超时（任务仍在跑） | 任务未丢：稍后 `query <task_id>` 查终态；预扣仍在，终态后按实采结算 |
-| 5001 | 采集服务暂不可用（无在线抖音节点/超时/风控/主页不可见） | 点数已全额返还；稍后重试；持续不可用提示联系客服 18722121663 |
+| 5001 | 采集服务暂不可用（节点回传超时/风控/主页不可见） | 点数已全额返还；稍后重试；持续不可用提示联系客服 18722121663。视频链接提示「视频不可见/无法识别作者」= 该视频已删除或私密，让用户改提供博主主页链接 |
 | 4290 | 触发限流 | 稍等后重试（Retry-After） |
 | NETWORK_ERROR | 网络/服务不可达 | 检查 `config show` 的 base_url（退出码 4） |
 

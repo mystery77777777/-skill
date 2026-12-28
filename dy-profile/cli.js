@@ -3,7 +3,8 @@
 /**
  * cli.js — 抖音用户主页视频采集 CLI (能力: dy_profile, 自包含)。
  *
- * 输入抖音用户主页链接 → 平台调度内网浏览器节点拟人滚动主页
+ * 输入抖音用户主页链接 (v1.1.0 起也接受该作者的视频链接: 节点打开视频页识别
+ * 作者后转到主页) → 平台调度内网浏览器节点拟人滚动主页
  * (滚动 [data-e2e="user-post-list"], max_cursor 翻页), 拦截官方
  * /aweme/v1/web/aweme/post/ 接口响应采集视频列表
  * (文案/互动数/封面/发布时间/视频链接)。
@@ -30,7 +31,7 @@ const {
 const { handleFatal } = require('./src/pay');
 
 const CAPABILITY = 'dy_profile';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const MAX_PAGES = 10;         // 单任务采集页数上限 (服务端 profile.max_pages)
 const DEFAULT_PAGES = 1;
 const BILL_UNIT = 20;         // 计费粒度: 一页的视频数 (约 18-20 条)
@@ -78,7 +79,7 @@ function parseArgs(argv) {
   return { cmd, args: positional, opts };
 }
 
-const USAGE = `抖音用户主页视频采集 CLI (主页链接, 采集其视频作品列表)
+const USAGE = `抖音用户主页视频采集 CLI (主页链接或该作者的视频链接, 采集其视频作品列表)
 
 用法: node cli.js <命令> [参数]
 
@@ -88,11 +89,13 @@ const USAGE = `抖音用户主页视频采集 CLI (主页链接, 采集其视频
   login --link                      生成登录二维码/链接（推荐）
   login --check --access-token <串> 用户完成授权后确认并保存 token
 
-  collect --url <主页链接> [--pages N] [--wait] [--timeout 秒] [--force]
+  collect --url <主页链接或视频链接> [--pages N] [--wait] [--timeout 秒] [--force]
                                     提交主页采集任务（每任务 1 个用户, 1~10 页, 每页约 20 条；
-                                    主页链接支持 douyin.com/user/<sec_uid> 直链与 v.douyin.com
-                                    短链（短链由采集节点浏览器打开后自动还原）；
-                                    --force 跳过 24h 内容去重强制重提；
+                                    支持 douyin.com/user/<sec_uid> 主页直链、v.douyin.com 短链
+                                    （短链由采集节点浏览器打开后自动还原），以及该作者的视频链接
+                                    （/video/<id>、/note/<id>、iesdouyin 分享页、视频短链）——
+                                    系统自动识别作者并转到其主页采集；
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --wait 等待结果, 默认超时 600s）
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>]
@@ -182,15 +185,18 @@ async function fetchPrice(baseUrl) {
 }
 
 /**
- * 本地校验主页链接 (口径对齐服务端 app/parsers/dy_urls.py parse_dy_user_url):
+ * 本地校验链接 (口径对齐服务端 app/parsers/dy_urls.py parse_dy_user_url):
  * - v.douyin.com 短链放行 (节点浏览器阶段还原);
  * - douyin.com/user/<sec_uid> 直链放行 (self 除外);
  * - iesdouyin.com/share/user/<uid> 分享页放行;
- * - 视频链接提示改用 dy-collect / dy-comments。
+ * - 该作者的视频链接放行 (v1.1.0, 2026-12-04): /video/<id>、/note/<id>、
+ *   /jingxuan?modal_id=<id>、iesdouyin.com/share/video|note/<id> —— 节点打开视频页
+ *   取作者后转到主页采集。
+ * 返回 { url, isVideo }。
  */
 function validateProfileUrl(url) {
   const u = String(url || '').trim();
-  if (!u) throw new UsageError('需要 --url <抖音用户主页链接>（douyin.com/user/<sec_uid> 或 v.douyin.com 短链）');
+  if (!u) throw new UsageError('需要 --url <抖音用户主页链接或该作者的视频链接>（douyin.com/user/<sec_uid>、视频链接或 v.douyin.com 短链）');
   if (u.length > 2048) throw new UsageError('链接过长（上限 2048 字符）');
   let p;
   try {
@@ -199,22 +205,25 @@ function validateProfileUrl(url) {
     throw new UsageError('链接格式不合法（需 http(s):// 开头的完整 URL）');
   }
   const host = p.hostname.toLowerCase();
-  if (host === 'v.douyin.com') return u;
+  if (host === 'v.douyin.com') return { url: u, isVideo: false };
   if (host === 'douyin.com' || host === 'www.douyin.com' || host === 'www.iesdouyin.com') {
     const m = p.pathname.match(/^\/user\/([0-9A-Za-z_-]{8,128})\/?$/);
     if (m) {
       if (m[1] === 'self') {
         throw new UsageError('不支持 self 主页（请提供目标用户的 /user/<sec_uid> 链接）');
       }
-      return u;
+      return { url: u, isVideo: false };
     }
-    if (p.pathname.match(/^\/share\/user\/(\d{5,32})\/?$/)) return u;
+    if (p.pathname.match(/^\/share\/user\/(\d{5,32})\/?$/)) return { url: u, isVideo: false };
     if (p.pathname.match(/^\/(?:share\/)?(?:video|note)\/\d{15,20}\/?$/)) {
-      throw new UsageError('这是视频链接（单篇互动数请用 dy-collect skill，评论请用 dy-comments skill）；主页采集需要 /user/<sec_uid> 链接');
+      return { url: u, isVideo: true };
     }
-    throw new UsageError('无法提取用户 ID（需 douyin.com/user/<sec_uid> 主页链接）');
+    if (p.pathname === '/jingxuan' && /^\d{15,20}$/.test(p.searchParams.get('modal_id') || '')) {
+      return { url: u, isVideo: true };
+    }
+    throw new UsageError('无法提取用户 ID（需 douyin.com/user/<sec_uid> 主页链接，或该作者的视频链接）');
   }
-  throw new UsageError(`不是抖音主页链接（域名 ${host}）`);
+  throw new UsageError(`不是抖音链接（域名 ${host}）`);
 }
 
 // ---------------------------------------------------------------- 整单模式
@@ -222,7 +231,7 @@ function validateProfileUrl(url) {
 async function cmdCollect(opts) {
   const cfg = resolveConfig(opts);
   requireToken(cfg);
-  const profileUrl = validateProfileUrl(opts.url);
+  const { url: profileUrl, isVideo: inputIsVideo } = validateProfileUrl(opts.url);
 
   if (opts.pages !== undefined && !/^\d+$/.test(String(opts.pages))) {
     throw new UsageError(`--pages 需为正整数（1~${MAX_PAGES}）`);
@@ -236,13 +245,14 @@ async function cmdCollect(opts) {
   const estimatedPoints = pages * price;
 
   const items = [{ id: 1, payload: { profile_url: profileUrl, pages } }];
-  // 幂等键按参数派生: 同参数重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按参数派生 (仅审计留痕: 后端不做去重, 同键重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = `${profileUrl}|${pages}` + (opts.force ? `|#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
 
   process.stderr.write(
     `提交抖音主页采集任务: url="${profileUrl}" 页数=${pages} (约 ${pages * BILL_UNIT} 条)\n` +
+    (inputIsVideo ? `已识别为视频链接: 采集节点会先打开视频页识别作者, 再转到作者主页采集 (多约 5-10 秒)\n` : '') +
     `计费: 预扣 ${pages}×${price}=${estimatedPoints} 点 (每页约 ${BILL_UNIT} 条=${price} 点), ` +
     `按实采量结算退差, 零结果/失败/主页不可见全额返还 (幂等键 ${idempotencyKey}${opts.force ? ', force' : ''})...\n`);
 
@@ -258,7 +268,7 @@ async function cmdCollect(opts) {
   process.stderr.write(`任务已创建 task_id=${data.task_id}，等待节点采集（每页约 5-10 秒）...\n`);
   const task = await pollTask(client, data.task_id, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   process.stderr.write(
     `任务完成: status=${task.status}，实采 ${(task.items && task.items[0] && task.items[0].result
@@ -279,7 +289,7 @@ async function cmdQuery(args, opts) {
   }
   const task = await pollTask(client, taskId, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   printOk(task);
 }
@@ -296,7 +306,7 @@ async function cmdExport(args, opts) {
     process.stderr.write(`等待任务 ${taskId} 完成...\n`);
     await pollTask(client, taskId, {
       intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
     });
   }
 
@@ -441,10 +451,14 @@ async function main() {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);

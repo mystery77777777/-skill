@@ -34,7 +34,7 @@ description: 蒲公英（小红书官方合作平台 pgy.xiaohongshu.com）热�
 ```
 
 - **在终端里跑**：手机支付宝/微信对着终端扫码 → 付完点数自动到账 → 原命令自动重跑，不用手动再来一遍。
-- **AI agent / 非交互环境**（管道、重定向）：CLI 不阻塞等待，而是返回订单号和充值页地址 `{服务地址}/recharge.html`。把链接交给用户，他在网页扫码付款，付完重跑原命令即可（点数会自动到账）。
+- **AI agent / 非交互环境**（管道、重定向、AI IDE 内）：CLI 不阻塞等待，stdout JSON 的 `message`（主动执行 `pay` 命令时是返回的 `qr_markdown` / `qr_image` / `qr_file` 字段）里会直接携带二维码图片（Markdown 图片语法，data URI）与本地二维码文件路径。**AI 必须把二维码直接渲染在对话里给用户看**：原样输出 message 中的 Markdown 图片（`![充值二维码](data:image/...)`），用户在 WorkBuddy / Trae 等 AI 工具的对话界面里即可看到二维码并扫码；若界面无法渲染 data URI 图片，把 message 里的本地二维码文件路径交给用户打开，或给充值页地址 `{服务地址}/recharge.html`。付款后点数自动到账，重跑原命令即可。
 - **主动充值**：`node cli.js pay --yuan 50 --skill-name pgy-note-search --ai-entry <ai-entry>`（不传 `--yuan` 默认 10 元；可加 `--channel alipay` 或 `--channel wechat`）。
 - **不想自动充值**：设环境变量 `XHS_NO_AUTO_PAY=1`，则恢复旧行为（只提示点数不足）。
 - 换算：**1 元 = 10 点**，注册送 10 点。
@@ -44,6 +44,7 @@ description: 蒲公英（小红书官方合作平台 pgy.xiaohongshu.com）热�
 注册或使用过程中遇到任何问题，请引导用户联系客服：
 
 - **客服微信**（扫码添加）：http://st.aidata366.com/assets/concat.png
+- **AI 余额引导规则（必须执行）**：先执行 `quota`，同时查看返回的 `quota` 和 `flag`。若 `quota = 0` 且 `flag = 0`，必须向用户同时提供两种方案并让其二选一：①主动添加客服微信，免费赠送 10 点数（提供上方客服微信）；②直接充值。不要替用户默认选择；若 `quota = 0` 且 `flag ≠ 0`，只引导用户充值，不要再宣传微信免费赠送。
 - **客服电话**：**18722121663**
 
 ## 收费价格
@@ -112,11 +113,11 @@ node cli.js config show
 node cli.js submit --keyword "口红" --skill-name pgy-note-search --ai-entry <ai-entry>
 node cli.js submit --keyword "口红" --pages 3 --wait --skill-name pgy-note-search --ai-entry <ai-entry>
 node cli.js submit --keyword "防晒" --pages 1 --wait --skill-name pgy-note-search --ai-entry <ai-entry>
-node cli.js submit --keyword "口红" --force --skill-name pgy-note-search --ai-entry <ai-entry>      # 跳过 24h 内容去重强制重提
+node cli.js submit --keyword "口红" --force --skill-name pgy-note-search --ai-entry <ai-entry>      # --force 已失效，直接重提即可
 ```
 
 - 每任务 1 个关键词。
-- 幂等键按参数派生，同参数重试不重复扣费；`--force` 混入时间戳生成新键（服务端同时跳过 24h 去重）。
+- 幂等键按参数派生（仅审计留痕）；后端不做去重，同参数重试也会新建任务并扣点。
 - 提交前会读一次价格并在 stderr 透出预估点数。
 
 输出示例（不带 `--wait`）：
@@ -187,7 +188,7 @@ node cli.js export <task_id> --wait --out 蒲公英热门笔记.csv --skill-name
 
 - 预扣 = `页数 × 单价`；结算按**实采量** `ceil(实采条/34)` 退差。
 - **零结果或失败全额返还**（关键词无结果、登录态失效、签名失效、无在线节点、超时）。
-- 同一用户同一关键词 + 参数 24h 内默认去重；`--force` 强制重提会正常扣费。
+- 每次提交都是新任务并扣点：同一内容重提（无论带不带 `--force`）都会重新采集、重新计费。
 
 ## 红线
 

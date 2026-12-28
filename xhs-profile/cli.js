@@ -30,9 +30,21 @@ const {
   UsageError, printOk, printFail, exitWithError, pollTask, parsePositiveNumber,
 } = require('./src/output');
 const { handleFatal } = require('./src/pay');
+const { createSessionResult } = require('./src/session_result');
+
+// 会话结果主动回报 (2026-11-13): 过期/结束后把已采结果交给用户
+const SESSION = createSessionResult({
+  exportPath: '/api/v1/profile/sessions',
+  csvPrefix: 'xhs_profile',
+  label: '笔记',
+  itemsKey: 'notes',
+  itemsCmd: 'session notes',
+  methods: { get: 'getProfileSession', list: 'listProfileSessions', items: 'listProfileSessionNotes' },
+});
+const { reportEndedSession, cmdWatch, cmdInbox } = SESSION;
 
 const CAPABILITY = 'xhs_profile';
-const VERSION = '2.0.1';
+const VERSION = '2.1.0';
 const MAX_PAGES = 10;         // 单任务采集页数上限 (服务端 profile.max_pages)
 const DEFAULT_PAGES = 1;
 const BILL_UNIT = 30;         // 计费粒度: 一页的主帖数 (user_posted num=30 实测)
@@ -42,8 +54,8 @@ const DOWNLOAD_TIMEOUT_MS = 60000;
 // ---------------------------------------------------------------- 参数解析
 
 const VALUE_FLAGS = new Set(['yuan', 'channel', 'url', 'pages', 'page', 'page-size', 'status', 'interval',
-  'timeout', 'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry']);
-const BOOL_FLAGS = new Set(['wait', 'help', 'link', 'check', 'force', 'version']);
+  'timeout', 'token', 'base-url', 'access-token', 'out', 'skill-name', 'ai-entry', 'max-wait', 'days']);
+const BOOL_FLAGS = new Set(['wait', 'help', 'link', 'check', 'force', 'version', 'no-export']);
 
 function camel(s) {
   return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -94,7 +106,7 @@ const USAGE = `小红书博主主页笔记采集 CLI (博主主页链接, 采集
   整单模式 (一次采 N 页, 预扣 N×1 点, 按实采退差):
   collect --url <主页链接> [--pages N] [--wait] [--timeout 秒] [--force]
                                     提交主页采集任务（每任务 1 个博主, 1~10 页, 每页 30 条；
-                                    --force 跳过 24h 内容去重强制重提；
+                                    --force 已失效（后端无去重，重提即新任务）；
                                     --wait 等待结果, 默认超时 600s）
   query <task_id> [--wait]          查询任务状态与结果
   export <task_id> [--wait] [--out <文件路径>]
@@ -110,6 +122,8 @@ const USAGE = `小红书博主主页笔记采集 CLI (博主主页链接, 采集
   session export <session_id> [--out <文件路径>]
                                     会话累计结果 CSV 下载（免费）
   session finish <session_id>       主动结束会话（释放节点）
+  session watch <session_id>        守候到会话结束/过期，自动整理已采笔记并导出 CSV
+  inbox [--days 7] [--no-export]    列出「已结束但还没告诉过用户」的会话结果
 
   quota                             查询点数与个人信息
   pay                               扫码充值点数（终端出二维码，付完自动继续）
@@ -224,8 +238,8 @@ async function cmdCollect(opts) {
   const estimatedPoints = pages * price;
 
   const items = [{ id: 1, payload: { profile_url: profileUrl, pages } }];
-  // 幂等键按参数派生: 同参数重试复用同键 (服务端幂等, 不重复扣费);
-  // --force 时混入时间戳生成新键 (服务端同时跳过 24h 去重)
+  // 幂等键按参数派生 (仅审计留痕: 后端不做去重, 同键重试也会新建任务并扣点);
+  // --force 已失效 (后端无去重), 混入时间戳对结果无影响, 保留仅为兼容旧命令行
   const idemSource = `${profileUrl}|${pages}` + (opts.force ? `|#force:${Date.now()}` : '');
   const idempotencyKey = crypto.createHash('sha256').update(idemSource).digest('hex').slice(0, 32);
 
@@ -246,7 +260,7 @@ async function cmdCollect(opts) {
   process.stderr.write(`任务已创建 task_id=${data.task_id}，等待节点采集（每页约 5-10 秒）...\n`);
   const task = await pollTask(client, data.task_id, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   process.stderr.write(
     `任务完成: status=${task.status}，实采 ${(task.items && task.items[0] && task.items[0].result
@@ -267,7 +281,7 @@ async function cmdQuery(args, opts) {
   }
   const task = await pollTask(client, taskId, {
     intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+    timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
   });
   printOk(task);
 }
@@ -284,7 +298,7 @@ async function cmdExport(args, opts) {
     process.stderr.write(`等待任务 ${taskId} 完成...\n`);
     await pollTask(client, taskId, {
       intervalSec: parsePositiveNumber(opts.interval, 'interval', 5),
-      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 600),
+      timeoutSec: parsePositiveNumber(opts.timeout, 'timeout', 2400),
     });
   }
 
@@ -430,6 +444,14 @@ async function cmdSession(args, opts) {
     return;
   }
 
+  if (sub === 'watch') {
+    const sid = args[1];
+    if (!sid) throw new UsageError('session watch 需要 session_id 参数');
+    return cmdWatch({ ...opts, session: sid });
+  }
+
+  if (sub === 'inbox') return cmdInbox(opts);
+
   throw new UsageError('session 仅支持: start / step / status / list / notes / export / finish');
 }
 
@@ -511,15 +533,20 @@ async function main() {
     case 'query': return cmdQuery(args, opts);
     case 'export': return cmdExport(args, opts);
     case 'session': return cmdSession(args, opts);
+    case 'inbox': return cmdInbox(opts);
     case 'quota': return cmdQuota(opts);
     case 'pay': {
       // 主动充值: 建单 → 终端二维码 → (交互)等到账
       const { rechargeFlow } = require('./src/pay');
       const res = await rechargeFlow({ yuan: opts.yuan, channel: opts.channel });
-      return printOk({
-        order_no: res.order.order_no, points: res.order.points,
-        status: res.order.status, paid: !res.pending, pay_url: res.payUrl,
-      });
+      const out = { order_no: res.order.order_no, points: res.order.points,
+        status: res.order.status, paid: !res.pending, pay_url: res.payUrl };
+      if (res.qr) {
+        out.qr_image = res.qr.dataUri;
+        out.qr_file = res.qr.file;
+        out.qr_markdown = `![充值二维码](${res.qr.dataUri})`;
+      }
+      return printOk(out);
     }
     case 'logout': return cmdLogout(opts);
     case 'config': return cmdConfig(args, opts);
@@ -527,4 +554,20 @@ async function main() {
   }
 }
 
-main().catch((e) => handleFatal(e, main, { usage: USAGE }));
+main().catch(async (e) => {
+  // 会话已结束/过期 (3006): 先把已采结果收敛出来交给用户, 不走通用错误处理
+  let parsed = { args: [], opts: {} };
+  try { parsed = parseArgs(process.argv.slice(2)); } catch { /* 参数不全时忽略 */ }
+  let sid = parsed.opts && parsed.opts.session;
+  // 本 skill 的会话子命令是位置参数 (session step <id> / session watch <id>),
+  // 从 args 里挑出 32 位会话 id, 否则 3006 无法把已采结果带回
+  if (!sid && Array.isArray(parsed.args)) {
+    sid = parsed.args.find((a) => /^[0-9a-f]{32}$/.test(String(a)));
+  }
+  try {
+    if (await reportEndedSession(e, { ...(parsed.opts || {}), session: sid })) return;
+  } catch (inner) {
+    process.stderr.write(`[session] 过期结果回报失败: ${inner && inner.message}\n`);
+  }
+  return handleFatal(e, main, { usage: USAGE });
+});
